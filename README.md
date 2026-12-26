@@ -146,6 +146,10 @@ MCP Server 写在 `~/.sevolo/config.json` 里（仓库自带一个示范 Server�
 
 交互模式下的命令：`/help`、`/check`、`/tools`、`/model`、`/api`、`/effort`、`/usage`、`/clear`、`/session`、`/resume`、`/system`、`/plan`、`/swarm`、`/agents`、`/agent`、`/back`、`/send`、`/kill`、`/snapshot`、`/rollback`、`/exit`。
 
+### 终端操作
+
+首条消息发送后欢迎页会收起。输入 `/` 查看命令，也可以用中文筛选，例如 `/工具`。用方向键选择，按 Enter 补全，再按 Enter 执行。空闲时按 Shift+Tab 在 Build 和 Plan 间切换，保留当前草稿。子任务运行中或等待确认时不能用快捷键切换。
+
 ### 计划模式
 
 `/plan on`、`/plan off`，只输入 `/plan` 则切换。开启后系统提示词要求模型只调研、最后输出编号计划，

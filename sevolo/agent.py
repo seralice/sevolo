@@ -346,7 +346,7 @@ class Agent:
                 shown = args.get("command", "") if name == "bash" else ui.tool_label(name, args)
                 self.last_action = " ".join(shown.split())[:60]
                 self.note("command", self.last_action)
-                ui.command(shown, self.label)
+                ui.command(shown, self.label, tool=name)
                 # tool_result 钩子也放在 try 里：扩展处理结果时抛异常，同样回填给模型，不让整个任务崩掉
                 try:
                     output = self.dispatch(call)

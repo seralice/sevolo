@@ -1,9 +1,4 @@
-"""交互模式：输入框常驻在终端最底部，对话内容打印在它上方。布局参考 opencode：
-
-    ┃  输入内容…                                   ← 深色底的输入框，左边一条主色竖条
-    ┃  chat · gemini-3.8-flash                     ← 框内第二行：协议和模型
-     ⠋ 思考中 3s · ctrl+c 中断              上下文 2.7k · 目录   ← 框下状态行
-
+"""主输入区和首屏由 prompt_toolkit 重绘，历史消息保留在终端滚动区。
 - 用 prompt_toolkit 的 Application，但不开全屏：打印过的内容留在终端自己的滚动区，鼠标滚轮、选中复制照常可用。
 - Agent 在后台线程里跑，主线程一直负责输入框，所以模型思考时也能看计时、中断、提前打下一句。
 - 后台线程的打印经过 patch_stdout 转发，出现在输入框上方，不会把输入框冲乱。
@@ -12,6 +7,7 @@ import ctypes
 import threading
 import time
 from contextlib import contextmanager
+from functools import lru_cache
 
 from prompt_toolkit.application import Application
 from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
@@ -44,7 +40,7 @@ STYLE = Style.from_dict({
     "bar.ask": f"bg:{ui.BG_ELEMENT} {ui.ORANGE}",
     "meta": f"bg:{ui.BG_ELEMENT} {ui.MUTED}",
     "meta.mode": f"bg:{ui.BG_ELEMENT} {ui.PRIMARY} bold",
-    "placeholder": f"bg:{ui.BG_ELEMENT} {ui.BORDER}",
+    "placeholder": f"bg:{ui.BG_ELEMENT} {ui.MUTED}",
     "auto-suggestion": ui.BORDER,
     "status": ui.MUTED,
     "status.key": f"{ui.TEXT} bold",
@@ -61,6 +57,11 @@ STYLE = Style.from_dict({
     "scrollbar.background": f"bg:{ui.BG_PANEL}",
     "scrollbar.button": f"bg:{ui.BORDER}",
 })
+
+
+@lru_cache(maxsize=4)
+def welcome_text(width, height):
+    return ANSI(ui.to_ansi(ui.welcome(width, height), width).rstrip("\n") + "\n")
 
 
 class CommandCompleter(Completer):
@@ -83,13 +84,14 @@ class CommandCompleter(Completer):
                         yield Completion(path.name, start_position=-len(prefix), display_meta=f"{source} → {target}")
         elif text.startswith("/") and " " not in text:
             for name, (_, desc) in COMMANDS.items():
-                if name.startswith(text):
+                if name.startswith(text) or (not text.isascii() and text[1:] in desc):
                     yield Completion(name, start_position=-len(text), display_meta=desc)
 
 
 class Repl:
     def __init__(self, agent, run_one):
         self.agent, self.run_one = agent, run_one
+        self.show_welcome = True
         self.worker = None          # 正在跑任务的后台线程
         self.worker_done = None     # 上面那个线程结束时置位。判断忙不忙看它，不看 is_alive（原因见 start_task）
         self.busy_since = None      # 不为 None 时，状态行显示转圈和计时
@@ -120,8 +122,8 @@ class Repl:
     # ---------- 布局 ----------
 
     def build_layout(self):
-        def with_bar(content):
-            bar = FormattedTextControl(lambda: [("class:bar.ask" if self.pending_ask else "class:bar", "┃ ")])
+        def with_bar(content, marker="┃"):
+            bar = FormattedTextControl(lambda: [("class:bar.ask" if self.pending_ask else "class:bar", marker + " ")])
             return VSplit([Window(bar, width=3, dont_extend_width=True, style="class:box"), content])
 
         # 没输入内容时，在光标后面显示灰色提示（和 PromptSession 的 placeholder 一样的做法）
@@ -132,9 +134,9 @@ class Repl:
         blank = lambda: Window(height=1, style="class:box")
         box = HSplit([
             with_bar(blank()),
-            with_bar(input_row),
-            with_bar(Window(FormattedTextControl(self.meta_text), height=1, style="class:box")),
+            with_bar(input_row, "❯"),
             with_bar(blank()),
+            with_bar(Window(FormattedTextControl(self.meta_text), height=1, style="class:box")),
         ])
         # 补全菜单排在输入框上方（而不是浮在光标下面），不会挡住状态行
         menu = ConditionalContainer(CompletionsMenu(max_height=8), filter=Condition(lambda: self.buffer.complete_state is not None))
@@ -145,10 +147,18 @@ class Repl:
         # 正在生成的回答（见 ui.Stream）：生成完才打印到滚动区，生成中显示在这里
         live = ConditionalContainer(Window(FormattedTextControl(self.live_text), dont_extend_height=True),
                                     filter=Condition(lambda: self.stream is not None and self.stream.active))
-        return Layout(HSplit([menu, live, panel, box, status]), focused_element=input_row)
+        home = ConditionalContainer(
+            Window(FormattedTextControl(self.home_text), dont_extend_height=True, wrap_lines=False),
+            filter=Condition(lambda: self.show_welcome and not self.buffer.complete_state
+                             and self.app.output.get_size().rows >= 10))
+        return Layout(HSplit([home, live, panel, menu, box, status]), focused_element=input_row)
+
+    def home_text(self):
+        size = self.app.output.get_size()
+        return welcome_text(max(1, size.columns - 1), size.rows)
 
     def live_text(self):
-        width = self.app.output.get_size().columns - 1
+        width = max(1, self.app.output.get_size().columns - 1)
         return ANSI(self.stream.live(width))
 
     def has_agents(self):
@@ -180,41 +190,60 @@ class Repl:
             return "输入 y 确认，其他任意内容拒绝"
         if self.busy():
             return "可以先输入下一句，任务结束后再发送"
-        return '描述任务，或输入 / 查找命令'
+        if self.agent.plan_mode:
+            return "描述调研目标，Bash 仅限只读命令"
+        return "描述任务，或输入 / 查找命令"
 
     def meta_text(self):
         a = self.agent
-        rows = [("class:meta.mode", a.config["api"]), ("class:meta", f" · {a.config['model']}")]
-        for enabled, label in ((a.plan_mode, "PLAN"), (a.swarm_mode, "SWARM")):
-            if enabled:
-                rows.append(("class:meta.mode", f"  {label}"))
-        if a.config.get("effort"):
-            rows.append(("class:meta", f" · {a.config['effort']}"))
+        mode = "Plan" if a.plan_mode else "Build"
+        if self.pending_ask:
+            mode = "Confirm"
+        rows = [("class:meta.mode", mode)]
+        if a.swarm_mode:
+            rows.append(("class:meta.mode", " + Swarm"))
         if self.focus is not None:
-            rows += [("class:meta", " · "), ("class:focus.bar", f" ⇢ {self.focus.name} ")]
+            rows.append(("class:focus.bar", f" ↳ {self.focus.name}"))
+        rows.append(("class:box", f"   {a.config['model']}"))
+        rows.append(("class:meta", f"  ·  {a.config['api']}"))
+        if a.config.get("effort"):
+            rows.append(("class:meta", f"  ·  {a.config['effort']}"))
         return rows
 
     def status_left(self):
+        if self.pending_ask:
+            return [("class:status.warn", " y 确认    Enter 拒绝")]
+        if self.buffer.complete_state:
+            return [("class:status.key", " ↑↓ 选择   Enter 补全")]
         if self.time_to_exit():
             return [("class:status.warn", " 再按一次 Ctrl+C 退出")]
-        if self.busy_since is not None:
-            frame = SPINNER[int(time.monotonic() * 10) % len(SPINNER)]
-            return [("class:status.busy", f" {frame} 思考中 {time.monotonic() - self.busy_since:.0f}s"),
-                    ("class:status", " · "), ("class:status.key", "ctrl+c"), ("class:status", " 中断")]
         if self.busy():
-            return [("class:status.busy", " ● 执行命令中"), ("class:status", " · "), ("class:status.key", "ctrl+c"),
-                    ("class:status", " 中断")]
+            frame = SPINNER[int(time.monotonic() * 10) % len(SPINNER)]
+            action = "执行中"
+            if self.busy_since is not None:
+                action = f"生成中 {time.monotonic() - self.busy_since:.0f}s"
+            return [("class:status.busy", f" {frame} {action}"), ("class:status", "   Ctrl+C 中断")]
         if self.has_agents():
             n = len(self.agent.subagents.active())
-            return [("class:status.busy", f" ● 子 Agent {n} 个运行中"), ("class:status", " · "),
-                    ("class:status.key", "/agents"), ("class:status", " 查看 · "),
-                    ("class:status.key", "/kill all"), ("class:status", " 终止")]
-        return [("class:status", " "), ("class:status.key", "enter"), ("class:status", " 发送 · "),
-                ("class:status.key", "\\ enter"), ("class:status", " 换行 · "),
-                ("class:status.key", "/"), ("class:status", " 命令")]
+            return [("class:status.busy", f" ● {n} 个子任务"), ("class:status.key", "   /agents 查看")]
+        keys = [("class:status.key", " /"), ("class:status", " 命令")]
+        if self.app.output.get_size().columns >= 48:
+            keys += [("class:status.key", "   Shift+Tab"), ("class:status", " 切换模式")]
+        if self.app.output.get_size().columns >= 76:
+            keys += [("class:status.key", "   Alt+V"), ("class:status", " 图片")]
+        return keys
 
     def status_right(self):
-        return [("class:status", f"上下文 {ui.k(self.agent.context_tokens)} · {self.agent.cwd.name or self.agent.cwd} ")]
+        width = self.app.output.get_size().columns
+        if width < 48:
+            return []
+        name = self.agent.cwd.name or str(self.agent.cwd)
+        path = Text(name)
+        path.truncate(min(26, width // 4), overflow="ellipsis")
+        parts = [("class:status", f"{path.plain} ")]
+        if self.agent.context_tokens and width >= 66:
+            parts.insert(0, ("class:status", f"上下文 {ui.k(self.agent.context_tokens)}  ·  "))
+        return parts
 
     def time_to_exit(self):
         return time.monotonic() - self.last_ctrl_c < EXIT_WINDOW
@@ -223,6 +252,11 @@ class Repl:
 
     def keys(self):
         kb = KeyBindings()
+
+        @kb.add("s-tab", filter=Condition(lambda: not self.buffer.complete_state))
+        def _(event):
+            if not (self.pending_ask or self.busy() or self.focus or self.has_agents()):
+                self.agent.plan_mode = not self.agent.plan_mode
 
         @kb.add("enter")
         def _(event):
@@ -278,6 +312,8 @@ class Repl:
 
     def on_accept(self, buffer):
         text = buffer.text.strip()
+        if text:
+            self.show_welcome = False
         if self.pending_ask:
             self.answer_ask(text)
         elif not text:

@@ -1,8 +1,4 @@
-"""终端界面：配色和排版参考 opencode 默认主题（中性灰 + 桃色主色），不再用紫色。
-
-对话内容直接打印进终端自己的滚动区，不开全屏界面，所以鼠标滚轮、选中复制都由终端处理。
-交互模式下输入框由 repl.py 常驻在最底部，打印的内容会出现在它上方。
-"""
+"""Sevolo 终端界面。Rich 负责滚动区，prompt_toolkit 负责可重绘的输入区。"""
 import io
 import json
 import threading
@@ -15,19 +11,18 @@ from rich.style import Style
 from rich.text import Text
 from rich.theme import Theme
 
-# opencode 默认主题的暗色色值（packages/tui/src/theme/assets/opencode.json）
-TEXT = "#eeeeee"
-MUTED = "#808080"
-PRIMARY = "#fab283"      # 主色：品牌、提示符、用户消息左边的竖条
-SECONDARY = "#5c9cf5"    # 链接
-RED = "#e06c75"
-ORANGE = "#f5a742"       # 警告：拦截、等待确认
-GREEN = "#7fd88f"
-CYAN = "#56b6c2"
-BG_PANEL = "#141414"     # 用户消息底色
-BG_ELEMENT = "#1e1e1e"   # 输入框、补全菜单底色
-BORDER = "#484848"
-BORDER_SUBTLE = "#3c3c3c"
+TEXT = "#e4edea"
+MUTED = "#92a3ac"
+PRIMARY = "#78eac3"
+SECONDARY = "#9cbaff"
+RED = "#ff898f"
+ORANGE = "#ffc582"
+GREEN = "#a8edab"
+CYAN = "#92caff"
+BG_PANEL = "#15202a"
+BG_ELEMENT = "#19242c"
+BORDER = "#657986"
+BORDER_SUBTLE = "#435863"
 
 THEME = Theme({
     "markdown.code": GREEN,
@@ -77,7 +72,7 @@ class Gutter:
     def __rich_console__(self, console, options):
         width = len(self.first)
         bg = Style(bgcolor=self.bg) if self.bg else None
-        lines = console.render_lines(self.body, options.update_width(options.max_width - width), style=bg, pad=bool(bg))
+        lines = console.render_lines(self.body, options.update_width(max(1, options.max_width - width)), style=bg, pad=bool(bg))
         # 去掉末尾的空行（Markdown 代码块会在后面多补一行）
         while lines and not "".join(seg.text for seg in lines[-1]).strip():
             lines.pop()
@@ -89,11 +84,8 @@ class Gutter:
 
 
 def user(text):
-    """用户消息：左边一条桃色竖条 + 深色底，和模型的回答一眼区分开。
-    下面留一行空白：输入框紧跟在最后一行后面时会和刚发的内容粘在一起，分不清哪里是新消息。"""
     console.print()
-    console.print(Gutter(Text(f" {text} ", TEXT), "┃ ", mark_style=PRIMARY, bg=BG_PANEL))
-    console.print()
+    console.print(Gutter(Text(text, TEXT), " ❯ ", "   ", mark_style=f"bold {PRIMARY}", bg=BG_PANEL))
 
 
 def _tag(label):
@@ -101,11 +93,13 @@ def _tag(label):
     return Text(f"[{label}] ", CYAN) if label else Text()
 
 
-def command(cmd, label=""):
+def command(cmd, label="", tool="bash"):
     lines = cmd.splitlines() or [""]
     shown = "\n".join(lines[:MAX_COMMAND_LINES]) + (" …" if len(lines) > MAX_COMMAND_LINES else "")
     console.print()
-    console.print(Gutter(_tag(label) + Text("$ ", MUTED) + Text(shown, TEXT), " " * INDENT))
+    kind = "Bash" if tool == "bash" else "Tool"
+    body = _tag(label) + Text(kind + "  ", f"bold {CYAN}") + Text(shown, TEXT)
+    console.print(Gutter(body, " ◇ ", "   ", mark_style=CYAN))
 
 
 def output(text, label=""):
@@ -116,12 +110,16 @@ def output(text, label=""):
         if first != "exit=0":
             head.append(f"✗ {first}\n", RED)
         text = rest
-    color = ORANGE if text.startswith("已拦截") else MUTED
+    blocked = text.startswith(("已拦截", "已被拦截"))
+    color = ORANGE if blocked else MUTED
+    if "执行出错:" in text:
+        color = RED
     lines = text.rstrip("\n").splitlines() or ["（无输出）"]
     body = head + _tag(label) + Text("\n".join(lines[:MAX_LINES]), color)
     if len(lines) > MAX_LINES:
         body.append(f"\n… 还有 {len(lines) - MAX_LINES} 行", f"italic {MUTED}")
-    console.print(Gutter(body, " " * INDENT + "│ ", mark_style=BORDER_SUBTLE))
+    mark = RED if head or color == RED else ORANGE if blocked else BORDER
+    console.print(Gutter(body, "   └ ", "     ", mark_style=mark))
 
 
 LIVE_LINES = 18           # 活动区域最多显示多少行（只看最新的部分，完整内容结束后打印到滚动区）
@@ -144,7 +142,7 @@ def thinking_line(seconds, chars, done):
 
 def answer_block(text):
     """一段回答：第一行前面一个圆点，其余行缩进对齐，正文按 Markdown 渲染。"""
-    return Gutter(AnswerMarkdown(text), " ● ", " " * INDENT, mark_style=TEXT)
+    return Gutter(AnswerMarkdown(text), " ● ", " " * INDENT, mark_style=PRIMARY)
 
 
 class Stream:
@@ -311,31 +309,50 @@ def status(delta, seconds, model):
     """每个任务结束后，在回答下面打一行：模型、用时、本次的输入 / 输出 / 缓存命中。"""
     hit = f"{delta['cache_read'] / delta['input']:.0%}" if delta["input"] else "-"
     console.print()
-    console.print(Text(" " * INDENT) + Text("▣ ", PRIMARY) + Text(
-        f"{model} · {seconds:.0f}s · ↑{k(delta['input'])} ↓{k(delta['output'])} · 缓存 {k(delta['cache_read'])} ({hit})",
-        MUTED))
+    line = Text(f"   {seconds:.1f}s   ", MUTED)
+    line.append(f"↑ {k(delta['input'])}  ↓ {k(delta['output'])}", CYAN)
+    if delta["cache_read"]:
+        line.append(f"   缓存命中 {hit}", MUTED)
+    line.append(f"   {model}", MUTED)
+    console.print(line)
 
 
-def banner_renderable(agent):
-    pad = " " * INDENT
-    title = Text(pad + "◆ Sevolo", f"bold {PRIMARY}")
-    title.append(f"   {agent.config['model']}  /  {agent.config['api']}", TEXT)
-    location = Text(pad + str(agent.cwd), MUTED, overflow="ellipsis", no_wrap=True)
+# 六行等宽字标。按行着色，终端字体无需安装图标补丁。
+WORDMARK = (
+    " ▄████▄                                ██          ",
+    " ██  ▀▀   ▄████▄   ██   ██   ▄████▄    ██   ▄████▄ ",
+    " ▀████▄   ██▄▄██   ██   ██   ██  ██    ██   ██  ██ ",
+    "     ██   ██▀▀▀▀   ▀█▄ ▄█▀   ██  ██    ██   ██  ██ ",
+    " ██▄▄██   ██▄▄▄▄    ▀███▀    ██▄▄██    ██   ██▄▄██ ",
+    "  ▀▀▀▀     ▀▀▀▀▀      ▀       ▀▀▀▀     ▀▀    ▀▀▀▀  ",
+)
+INK = ("#d5ffaf", "#baf9b8", "#92efc1", PRIMARY, "#55cfb7", "#39acaa")
 
-    def shortcuts(*pairs):
-        line = Text(pad)
-        for key, label in pairs:
-            line.append(key, f"bold {CYAN}")
-            line.append(f" {label}    ", TEXT)
-        return line
 
-    return Group(
-        Text(), title, location, Text(),
-        shortcuts(("/resume", "恢复会话"), ("/tools", "工具箱"), ("/check", "自检")),
-        shortcuts(("/plan", "计划"), ("/swarm", "协作"), ("/help", "全部命令")),
-        Text(pad + "↑ ↓ 历史    Ctrl+C 中断    Ctrl+O 思考记录", MUTED), Text(),
-    )
+def welcome(width, height):
+    """仅在首条消息前显示，窄窗口保留文字标题和命令入口。"""
+    def center(line):
+        return Text(" " * max(0, (width - line.cell_len) // 2)) + line
+
+    lines = []
+    if width >= 56 and height >= 20:
+        lines.append(Text())
+        lines.extend(center(Text(row, color)) for row, color in zip(WORDMARK, INK))
+    else:
+        lines.append(center(Text("◆ Sevolo", f"bold {PRIMARY}")))
+    if width >= 33 and height >= 14:
+        lines.append(center(Text("One tool. Infinite evolution.", MUTED)))
+    if width >= 43 and height >= 15:
+        actions = Text()
+        for key, action in (("/resume", "恢复会话"), ("/tools", "工具箱"), ("/check", "自检")):
+            if actions:
+                actions.append("    ")
+            actions.append(key, f"bold {PRIMARY}")
+            actions.append(" " + action, TEXT)
+        lines.extend([Text(), center(actions)])
+    return Group(*lines, Text())
 
 
 def banner(agent):
-    console.print(banner_renderable(agent))
+    # 管道输出保持简单，可用普通文本搜索。
+    console.print(Text("Sevolo", f"bold {PRIMARY}") + Text(f"  {agent.config['model']}  ·  {agent.cwd}", MUTED))

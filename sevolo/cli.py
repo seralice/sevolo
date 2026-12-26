@@ -62,14 +62,13 @@ def main():
 
     if sys.stdin.isatty():
         ui.clear()
-    ui.banner(agent)
-    if sys.stdin.isatty():
         # 交互模式：有人盯着，步数不限；swarm 默认后台派发；主 Agent 的回答流式输出
         agent.interactive = True
         agent.stream_sink = ui.Stream()
         from sevolo.repl import Repl
         Repl(agent, run_one).run()
     else:
+        ui.banner(agent)
         read_piped(agent)
 
 
