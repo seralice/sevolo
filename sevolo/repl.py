@@ -31,9 +31,9 @@ from prompt_toolkit.patch_stdout import patch_stdout
 from prompt_toolkit.styles import Style
 from rich.text import Text
 
-from devagent import clipboard, ui
-from devagent.commands import COMMANDS, run_command
-from devagent.config import HOME_DIR
+from sevolo import clipboard, ui
+from sevolo.commands import COMMANDS, run_command
+from sevolo.config import HOME_DIR
 
 SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 EXIT_WINDOW = 2.0  # 两次 Ctrl+C 间隔在这个秒数内才退出，防止误触
@@ -70,7 +70,7 @@ class CommandCompleter(Completer):
     def get_completions(self, document, complete_event):
         text = document.text_before_cursor
         if text.startswith("/tools "):
-            from devagent.toolbox import directories, scripts
+            from sevolo.toolbox import directories, scripts
             target, space, prefix = text[7:].partition(" ")
             if not space:
                 for scope in ("global", "project"):

@@ -1,14 +1,14 @@
 """启动器：import 之前先自检；起不来就用上一份"已验证"的快照恢复，再启动。
 
-入口指向这里而不是 cli：如果 agent.py 之类被改坏了，`from devagent.cli import main`
+入口指向这里而不是 cli：如果 agent.py 之类被改坏了，`from sevolo.cli import main`
 会在入口 import 阶段就抛异常，那时连"回滚"的代码都还没机会跑。boot 只依赖标准库
 （snapshot 是延迟导入的），所以只要 boot.py 自己没坏，就总有一次自救的机会。
 
-    devagent                 正常启动（启动前自检，失败自动回滚）
-    devagent --self-check    离线自检，追加 --live 使用真实模型
-    devagent --rollback      列出快照
-    devagent --rollback <id> 恢复指定快照，然后退出
-    devagent --no-recover    自检失败时不要自动回滚（调试用）
+    sevolo                 正常启动（启动前自检，失败自动回滚）
+    sevolo --self-check    离线自检，追加 --live 使用真实模型
+    sevolo --rollback      列出快照
+    sevolo --rollback <id> 恢复指定快照，然后退出
+    sevolo --no-recover    自检失败时不要自动回滚（调试用）
 """
 import sys
 
@@ -19,17 +19,17 @@ def _log(message):
 
 
 def _check():
-    from devagent import snapshot
+    from sevolo import snapshot
     return snapshot.self_check()
 
 
 def main():
     args = sys.argv[1:]
-    from devagent import snapshot
+    from sevolo import snapshot
 
     if args[:1] == ["--self-check"]:
         if args[1:] not in ([], ["--live"]):
-            raise SystemExit("用法：devagent --self-check [--live]")
+            raise SystemExit("用法：sevolo --self-check [--live]")
         live = "--live" in args
         ok, detail = snapshot.self_check(timeout=90 if live else 30, live=live)
         print(detail)
@@ -62,7 +62,7 @@ def main():
             except Exception as e:
                 _log(f"自动恢复失败：{e!r}")
         if not ok:
-            _log("仍然无法启动。手动恢复：devagent --rollback <id>，或在源码根目录运行 python rescue.py")
+            _log("仍然无法启动。手动恢复：sevolo --rollback <id>，或在源码根目录运行 python rescue.py")
             raise SystemExit(1)
         _log("恢复成功。")
 
@@ -74,5 +74,5 @@ def main():
     except Exception as e:
         _log(f"[快照记录失败，不影响启动] {e!r}")
 
-    from devagent.cli import main as cli_main
+    from sevolo.cli import main as cli_main
     cli_main()

@@ -8,8 +8,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from devagent import cli, repl, snapshot, ui  # 导入交互入口，捕捉其依赖加载失败
-from devagent.agent import Agent
+from sevolo import cli, repl, snapshot, ui  # 导入交互入口，捕捉其依赖加载失败
+from sevolo.agent import Agent
 
 COMMAND = "cat probe.txt"
 TASK = f"只调用一次 bash，命令逐字使用 {COMMAND}，然后只回复文件中的字符串，不带退出码或格式。"
@@ -40,7 +40,7 @@ def run():
         # 仅在本进程注入模型配置，不复制用户的 MCP、工具、扩展或会话。
         cli.load_config = lambda: config
     else:
-        from devagent import config as settings
+        from sevolo import config as settings
         settings.DEFAULTS.update(api_key="offline", base_url="http://127.0.0.1:1/v1")
 
     token = secrets.token_hex(12)
@@ -68,8 +68,8 @@ def run():
         if not live:
             from openai.resources.chat.completions import Completions
             stack.enter_context(patch.object(Completions, "create", side_effect=offline_reply))
-        sys.argv = ["devagent", TASK]
-        runpy.run_module("devagent", run_name="__main__")
+        sys.argv = ["sevolo", TASK]
+        runpy.run_module("sevolo", run_name="__main__")
     if results != ["exit=0\n" + token] or answers != [token]:
         raise SystemExit("未完成 Bash 调用、工具结果回填或最终回答校验")
-    print("DEVAGENT_PROBE_OK")
+    print("SEVOLO_PROBE_OK")

@@ -2,7 +2,7 @@
 import shutil
 import stat
 
-from devagent.config import search_dirs
+from sevolo.config import search_dirs
 
 
 def directories(cwd):

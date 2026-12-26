@@ -5,9 +5,9 @@ from unittest.mock import patch
 
 from prompt_toolkit.document import Document
 
-from devagent import config, toolbox
-from devagent.prompt import list_tools
-from devagent.repl import CommandCompleter
+from sevolo import config, toolbox
+from sevolo.prompt import list_tools
+from sevolo.repl import CommandCompleter
 
 
 class ToolboxTests(unittest.TestCase):
@@ -57,3 +57,12 @@ class ToolboxTests(unittest.TestCase):
         self.assertEqual(options("/tools global count"), [self.local.name])
         self.assertEqual(options("/tools project "), [])
         self.assertEqual(options("/chec"), ["/check"])
+
+    def test_sevolo_directories_and_config(self):
+        self.assertEqual(self.local.parent, self.cwd / ".sevolo" / "tools")
+        config.HOME_DIR.mkdir()
+        (config.HOME_DIR / "config.json").write_text('{"model": "from-file"}', encoding="utf-8")
+        with patch.dict("os.environ", {}, clear=True):
+            self.assertEqual(config.load_config()["model"], "from-file")
+        with patch.dict("os.environ", {"SEVOLO_MODEL": "override"}, clear=True):
+            self.assertEqual(config.load_config()["model"], "override")

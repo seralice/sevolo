@@ -1,9 +1,9 @@
 """斜杠命令：以 / 开头的输入不发给模型，由这里处理。每个命令是一个函数 fn(agent, arg)，arg 是命令后面的文字。"""
-from devagent import session as session_store
-from devagent import snapshot, toolbox, ui
-from devagent.subagents import RUNNING, WAITING
-from devagent.prompt import build_system_prompt
-from devagent.providers import EFFORTS, PROVIDERS
+from sevolo import session as session_store
+from sevolo import snapshot, toolbox, ui
+from sevolo.subagents import RUNNING, WAITING
+from sevolo.prompt import build_system_prompt
+from sevolo.providers import EFFORTS, PROVIDERS
 
 
 # ↓ 示范：每个命令是一个函数 (agent, arg)，arg 是命令后面的文字
@@ -15,7 +15,7 @@ def cmd_help(agent, arg):
 
 def cmd_check(agent, arg):
     if arg:
-        ui.error("用 /check 做离线检查。在线验证请在终端运行 devagent --self-check --live")
+        ui.error("用 /check 做离线检查。在线验证请在终端运行 sevolo --self-check --live")
         return
     ok, detail = snapshot.self_check()
     (ui.info if ok else ui.error)(detail)
@@ -49,7 +49,7 @@ def cmd_think(agent, arg):
 
 
 def cmd_extensions(agent, arg):
-    from devagent.config import search_dirs
+    from sevolo.config import search_dirs
     agent.load_extensions()
     for level, f in agent.loaded_extensions:
         ui.plain(f"{level:<4}{f.as_posix()}")
@@ -280,14 +280,14 @@ def cmd_rollback(agent, arg):
         for meta in snapshot.list_all():
             ui.plain(f"{meta['id']}  {meta['created']}  {meta['files']} 个文件  [{meta['tag']}]")
         ui.plain(f"上一份已验证快照：{snapshot.last_good() or '（还没有）'}")
-        ui.info("用法：/rollback <id> 恢复（只动 devagent 包，当前进程不受影响，重启后生效）")
+        ui.info("用法：/rollback <id> 恢复（只动 sevolo 包，当前进程不受影响，重启后生效）")
         return
     try:
         snapshot.restore(target)
     except Exception as e:
         ui.error(f"恢复失败：{e!r}")
         return
-    ui.info(f"已恢复 {target}：当前进程还在用旧模块，重启 devagent 后生效")
+    ui.info(f"已恢复 {target}：当前进程还在用旧模块，重启 sevolo 后生效")
 
 
 # 命令名 → (处理函数, 说明)
@@ -312,7 +312,7 @@ COMMANDS = {
     "/back": (cmd_back, "离开子 Agent 对话窗口，返回主 Agent"),
     "/send": (cmd_send, "给子 Agent 追加指示：/send 名字 指示"),
     "/kill": (cmd_kill, "终止子 Agent：/kill 名字 | /kill all"),
-    "/snapshot": (cmd_snapshot, "给 devagent 源码拍一份快照"),
+    "/snapshot": (cmd_snapshot, "给 sevolo 源码拍一份快照"),
     "/rollback": (cmd_rollback, "列出快照，或 /rollback <id> 恢复"),
     "/exit": (cmd_exit, "退出"),
 }

@@ -56,7 +56,7 @@ def create(provider, fn, **kw):
             raise
         resp = fn(**{k: v for k, v in kw.items() if k != key})
         provider.effort = None
-        from devagent import ui
+        from sevolo import ui
         ui.info(f"接口不接受思考强度参数 {key}，已忽略，按模型默认值继续（换模型或 /effort 会重新尝试）")
         return resp
 

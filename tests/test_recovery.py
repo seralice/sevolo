@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-from devagent import snapshot
+from sevolo import snapshot
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -20,14 +20,14 @@ class RecoveryTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
-        self.pkg = self.root / "devagent"
-        shutil.copytree(ROOT / "devagent", self.pkg, ignore=snapshot.IGNORE)
+        self.pkg = self.root / "sevolo"
+        shutil.copytree(ROOT / "sevolo", self.pkg, ignore=snapshot.IGNORE)
         shutil.copy2(ROOT / "rescue.py", self.root)
         self.env = dict(os.environ, HOME=str(self.root), USERPROFILE=str(self.root),
-                        no_proxy="*", NO_PROXY="*", DEVAGENT_API_KEY="test", DEVAGENT_API="chat")
+                        no_proxy="*", NO_PROXY="*", SEVOLO_API_KEY="test", SEVOLO_API="chat")
 
     def launch(self, *args, success=True):
-        cmd = list(args) if args == ("rescue.py",) else ["-m", "devagent", *args]
+        cmd = list(args) if args == ("rescue.py",) else ["-m", "sevolo", *args]
         p = subprocess.run([sys.executable, *cmd], env=self.env, cwd=self.root,
                            input="/exit\n", capture_output=True, text=True, timeout=90)
         self.assertEqual(p.returncode == 0, success, p.stdout + p.stderr)
@@ -45,7 +45,7 @@ class RecoveryTests(unittest.TestCase):
 
     def test_task_rollback(self):
         code = """
-from devagent import snapshot, ui
+from sevolo import snapshot, ui
 guard = snapshot.Guard(ui)
 guard.task_started()
 (snapshot.PKG_DIR / 'agent.py').write_text('def broken(')
@@ -54,7 +54,7 @@ if guard.task_finished():
 """
         subprocess.run([sys.executable, "-c", code], cwd=self.root, env=self.env,
                        capture_output=True, check=True, timeout=90)
-        self.assertEqual((self.pkg / "agent.py").read_bytes(), (ROOT / "devagent/agent.py").read_bytes())
+        self.assertEqual((self.pkg / "agent.py").read_bytes(), (ROOT / "sevolo/agent.py").read_bytes())
 
     def test_independent_recovery(self):
         self.launch()
@@ -65,7 +65,7 @@ if guard.task_finished():
 
     def test_missing_bash_preserves_edits(self):
         self.launch()
-        self.env["DEVAGENT_BASH"] = str(self.root / "missing")
+        self.env["SEVOLO_BASH"] = str(self.root / "missing")
         extra = self.pkg / "new.py"
         extra.write_text("# keep")
         self.launch(success=False)
@@ -91,7 +91,7 @@ if guard.task_finished():
                     {"role": "assistant", **reply}}]}).encode())
 
         with HTTPServer(("127.0.0.1", 0), Gateway) as server:
-            self.env["DEVAGENT_BASE_URL"] = f"http://127.0.0.1:{server.server_port}/v1"
+            self.env["SEVOLO_BASE_URL"] = f"http://127.0.0.1:{server.server_port}/v1"
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             try:
@@ -105,16 +105,16 @@ if guard.task_finished():
             finally:
                 server.shutdown()
                 thread.join()
-        self.assertFalse((self.root / ".devagent").exists())
+        self.assertFalse((self.root / ".sevolo").exists())
 
     def test_corrupt_snapshot_refused(self):
         store = self.root / "store"
         with patch.multiple(snapshot, STORE=store, GOOD=store / "last_good.json", PKG_DIR=self.pkg):
             sid = snapshot.create()["id"]
-            (store / sid / "devagent" / "agent.py").write_text("# broken")
+            (store / sid / "sevolo" / "agent.py").write_text("# broken")
             with self.assertRaises(ValueError):
                 snapshot.restore(sid)
-            self.assertEqual((self.pkg / "agent.py").read_bytes(), (ROOT / "devagent/agent.py").read_bytes())
+            self.assertEqual((self.pkg / "agent.py").read_bytes(), (ROOT / "sevolo/agent.py").read_bytes())
 
     def test_pinned_good_snapshot(self):
         store = self.root / "store"
@@ -122,4 +122,4 @@ if guard.task_finished():
             sid = snapshot.mark_good()
             for _ in range(5):
                 snapshot.create()
-            self.assertTrue((store / sid / "devagent" / "agent.py").is_file())
+            self.assertTrue((store / sid / "sevolo" / "agent.py").is_file())

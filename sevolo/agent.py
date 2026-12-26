@@ -18,13 +18,13 @@ from collections import defaultdict
 from contextlib import nullcontext
 from pathlib import Path
 
-from devagent import plan, swarm, ui
-from devagent.subagents import Manager
-from devagent.bash import BASH_TOOL, run_bash
-from devagent.config import BUILTIN_EXTENSIONS, search_dirs
-from devagent.mcp import McpManager
-from devagent.prompt import build_system_prompt
-from devagent.providers import make_provider
+from sevolo import plan, swarm, ui
+from sevolo.subagents import Manager
+from sevolo.bash import BASH_TOOL, run_bash
+from sevolo.config import BUILTIN_EXTENSIONS, search_dirs
+from sevolo.mcp import McpManager
+from sevolo.prompt import build_system_prompt
+from sevolo.providers import make_provider
 
 def parse_user_content(task, cwd=None):
     if not isinstance(task, str):
@@ -213,7 +213,7 @@ class Agent:
         levels = ["内置", "全局", "项目"]
         for level, d in zip(levels, [BUILTIN_EXTENSIONS, *search_dirs(self.cwd, "extensions")]):
             for f in sorted(d.glob("*.py")):
-                spec = importlib.util.spec_from_file_location(f"devagent_ext_{f.stem}", f)
+                spec = importlib.util.spec_from_file_location(f"sevolo_ext_{f.stem}", f)
                 if not spec or not spec.loader:
                     continue
                 module = importlib.util.module_from_spec(spec)

@@ -18,8 +18,8 @@
 前台模式（wait=true）只给无人值守用：单任务 / 管道里没有输入框，没法在后台接管，
 只能阻塞等完拿看板。
 """
-from devagent import ui
-from devagent.subagents import format_report
+from sevolo import ui
+from sevolo.subagents import format_report
 
 MAX_WORKERS = 8          # 一次最多几个 worker，防止模型一口气开几十个把网关打爆
 
@@ -135,7 +135,7 @@ def make_child(agent, label, extra_system, max_steps, sub):
     """子 Agent：同一配置、同一目录、全新对话；不能再开子 Agent，不画转圈。
     扩展照常加载（危险命令确认、输出截断、上下文压缩对它同样生效），只是不触发 before_agent_start，
     这样它的系统提示词由这里拼（基础提示词 + worker 说明），不会被别的扩展改乱。"""
-    from devagent.agent import Agent
+    from sevolo.agent import Agent
 
     child = Agent(dict(agent.config), agent.cwd)
     child.is_worker = True

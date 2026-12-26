@@ -1,13 +1,13 @@
-"""命令行入口：devagent 进入交互模式；devagent "任务" 只执行一个任务就退出。在哪个目录启动，就在哪个目录干活。"""
+"""命令行入口：sevolo 进入交互模式；sevolo "任务" 只执行一个任务就退出。在哪个目录启动，就在哪个目录干活。"""
 import sys
 import time
 from pathlib import Path
 
-from devagent import session as session_store
-from devagent import snapshot, ui
-from devagent.agent import MAX_STEPS, Agent
-from devagent.commands import run_command
-from devagent.config import HOME_DIR, load_config
+from sevolo import session as session_store
+from sevolo import snapshot, ui
+from sevolo.agent import MAX_STEPS, Agent
+from sevolo.commands import run_command
+from sevolo.config import HOME_DIR, load_config
 
 GUARD = None  # main() 里建：任务前拍快照，任务后自检，改坏了自动回滚
 
@@ -36,7 +36,7 @@ def run_one(agent, task):
 def main():
     config = load_config()
     if not config["api_key"]:
-        sys.exit(f"没有配置 API key：设置环境变量 DEVAGENT_API_KEY，或写进 {HOME_DIR / 'config.json'}")
+        sys.exit(f"没有配置 API key：设置环境变量 SEVOLO_API_KEY，或写进 {HOME_DIR / 'config.json'}")
     for d in ["tools", "extensions"]:
         (HOME_DIR / d).mkdir(parents=True, exist_ok=True)
 
@@ -67,7 +67,7 @@ def main():
         # 交互模式：有人盯着，步数不限；swarm 默认后台派发；主 Agent 的回答流式输出
         agent.interactive = True
         agent.stream_sink = ui.Stream()
-        from devagent.repl import Repl
+        from sevolo.repl import Repl
         Repl(agent, run_one).run()
     else:
         read_piped(agent)

@@ -1,7 +1,7 @@
 """危险命令确认：tool_call 钩子的示范。命中模式的命令先问用户，拒绝就返回原因，Agent 不会执行。"""
 import re
 
-from devagent import ui
+from sevolo import ui
 
 DANGEROUS = re.compile(r"\brm\s+-\w*[rf]|\bsudo\b|\bmkfs\b|\bdd\s+if=|\bshutdown\b|\breboot\b|>\s*/dev/sd|\bgit\s+push\b")
 

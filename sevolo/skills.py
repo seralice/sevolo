@@ -1,11 +1,11 @@
 """Skills（技能）：一个 skill 是 <目录>/<名字>/SKILL.md，开头是 --- 包起来的 frontmatter，至少有 name 和 description。
 
-全局的放 ~/.devagent/skills/，项目的放 当前目录/.devagent/skills/，同名时项目的生效。
+全局的放 ~/.sevolo/skills/，项目的放 当前目录/.sevolo/skills/，同名时项目的生效。
 系统提示词里只列出 name、description 和路径，正文让模型自己用 bash 读，省上下文。
 格式不对的文件跳过并警告，不让程序崩溃。
 """
-from devagent import ui
-from devagent.config import search_dirs
+from sevolo import ui
+from sevolo.config import search_dirs
 
 MAX_DESC_CHARS = 300  # 描述太长会挤占系统提示词
 

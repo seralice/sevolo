@@ -10,7 +10,7 @@ import tempfile
 import time
 from pathlib import Path
 
-TMP_DIR = Path(tempfile.gettempdir()) / "devagent-paste"
+TMP_DIR = Path(tempfile.gettempdir()) / "sevolo-paste"
 
 
 def _target():

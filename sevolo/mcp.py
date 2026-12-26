@@ -13,7 +13,7 @@ import threading
 import time
 from pathlib import Path
 
-from devagent import ui
+from sevolo import ui
 
 
 class McpClient:
@@ -109,7 +109,7 @@ class McpClient:
         self._send_request("initialize", {
             "protocolVersion": "2024-11-05",
             "capabilities": {},
-            "clientInfo": {"name": "devagent", "version": "0.1.0"}
+            "clientInfo": {"name": "sevolo", "version": "0.1.0"}
         })
         self._send_notification("notifications/initialized")
 

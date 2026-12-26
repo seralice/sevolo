@@ -1,6 +1,6 @@
 """会话持久化：每个会话一个目录，对话内容和元信息都写盘，`/resume` 可以把之前的对话拉回来。
 
-存储布局放在 ~/.devagent/sessions/ 下：
+存储布局放在 ~/.sevolo/sessions/ 下：
 
     <id>/
         meta.json      id、创建 / 更新时间、目录、协议、模型、首条用户消息、条数、用量
@@ -21,7 +21,7 @@ import string
 import time
 from pathlib import Path
 
-from devagent.config import HOME_DIR
+from sevolo.config import HOME_DIR
 
 SESSIONS_DIR = HOME_DIR / "sessions"
 MAX_KEEP = 200          # 最多保留多少个会话，超出删最旧的

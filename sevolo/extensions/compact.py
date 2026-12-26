@@ -1,12 +1,12 @@
 """上下文压缩：turn_start 钩子。上下文超过阈值时，把较早的消息交给模型总结成一段摘要；
-原文存到 .devagent/history/ 下，摘要里写明路径，模型需要细节时可以自己 grep 找回。"""
+原文存到 .sevolo/history/ 下，摘要里写明路径，模型需要细节时可以自己 grep 找回。"""
 import json
 import os
 import time
 
-from devagent import ui
+from sevolo import ui
 
-MAX_CONTEXT = int(os.getenv("DEVAGENT_MAX_CONTEXT", "50000"))  # 上一次请求的输入 + 输出超过这个数就压缩
+MAX_CONTEXT = int(os.getenv("SEVOLO_MAX_CONTEXT", "50000"))  # 上一次请求的输入 + 输出超过这个数就压缩
 KEEP_RECENT = 6  # 最近几条消息保留原文
 
 SUMMARY_PROMPT = """把下面的对话记录压缩成一段摘要，后续对话会用这段摘要代替原文。必须保留：
@@ -60,7 +60,7 @@ def summarize(agent, old):
 
 def archive(agent, old):
     """被压缩掉的原文存成文件，返回路径。"""
-    folder = agent.cwd / ".devagent" / "history"
+    folder = agent.cwd / ".sevolo" / "history"
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{time.strftime('%Y%m%d-%H%M%S')}.json"
     path.write_text(json.dumps(old, ensure_ascii=False, indent=2), encoding="utf-8")

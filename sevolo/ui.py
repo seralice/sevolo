@@ -318,7 +318,7 @@ def status(delta, seconds, model):
 
 def banner_renderable(agent):
     pad = " " * INDENT
-    title = Text(pad + "◆ DevAgent", f"bold {PRIMARY}")
+    title = Text(pad + "◆ Sevolo", f"bold {PRIMARY}")
     title.append(f"   {agent.config['model']}  /  {agent.config['api']}", TEXT)
     location = Text(pad + str(agent.cwd), MUTED, overflow="ellipsis", no_wrap=True)
 

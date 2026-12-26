@@ -21,8 +21,8 @@ BASH_TOOL = {
 
 def find_bash():
     """Windows 上直接写 "bash" 会先找到 System32 里的 WSL bash，命令跑进 Linux 子系统，所以要显式用 Git Bash。"""
-    if os.getenv("DEVAGENT_BASH"):
-        return os.getenv("DEVAGENT_BASH")
+    if os.getenv("SEVOLO_BASH"):
+        return os.getenv("SEVOLO_BASH")
     if os.name != "nt":
         return "bash"
     # git.exe 可能在 Git/cmd 或 Git/mingw64/bin 下，往上找到 Git 安装目录；用 bin/bash.exe 而不是 usr/bin 的，它会配好 PATH
@@ -30,7 +30,7 @@ def find_bash():
     for parent in Path(git).resolve().parents if git else []:
         if (parent / "bin" / "bash.exe").exists():
             return str(parent / "bin" / "bash.exe")
-    sys.exit("没找到 Git Bash，请安装 Git for Windows，或用 DEVAGENT_BASH 指定 bash.exe 路径")
+    sys.exit("没找到 Git Bash，请安装 Git for Windows，或用 SEVOLO_BASH 指定 bash.exe 路径")
 
 
 BASH = find_bash()

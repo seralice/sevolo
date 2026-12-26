@@ -1,11 +1,13 @@
-# DevAgent
+# Sevolo
 
-只内置一个 `bash` 工具、能自举扩展的极简命令行 Coding Agent（Python）。设计参考 [Pi](https://github.com/badlogic/pi-mono)。
+**One tool. Infinite evolution.**
+
+Sevolo 是一个用 Python 编写的命令行编程助手。它只内置 `bash`，能为自己编写工具和扩展。修改自身源码后，Sevolo 会在新进程中验证启动和工具调用，失败时尝试恢复快照。设计参考 [Pi](https://github.com/badlogic/pi-mono)。
 
 - **能力自举**：模型需要的新能力，自己写成脚本存进 `tools/`，之后的任务会在系统提示词里看到这些脚本，直接复用。
 - **行为自举**：需要改变自身行为时（比如禁止某类命令），模型自己写一个扩展存进 `extensions/`，挂到生命周期钩子上，下一个任务开始时自动加载。
 
-可跨项目复用的脚本默认放在 `~/.devagent/tools/`，依赖项目路径或私有配置的脚本放在当前目录的 `.devagent/tools/`。临时操作无需保存。输入 `/extensions` 查看已加载的扩展。
+可跨项目复用的脚本默认放在 `~/.sevolo/tools/`，依赖项目路径或私有配置的脚本放在当前目录的 `.sevolo/tools/`。临时操作无需保存。输入 `/extensions` 查看已加载的扩展。
 
 | 交互命令 | 用途 |
 | --- | --- |
@@ -29,7 +31,7 @@ agent.py                agent loop + 事件总线 + 扩展加载 + 工具分发�
       ├── bash.py       唯一的内置工具：Git Bash / bash，可中断，超时后结束整个进程树
       ├── mcp.py        零依赖的 MCP 客户端（JSON-RPC 2.0 over Stdio）
       ├── prompt.py     系统提示词：环境、已有工具、技能清单、扩展写法、当前目录的 AGENTS.md / CLAUDE.md
-      ├── skills.py     读取 ~/.devagent/skills 和 .devagent/skills 下的 SKILL.md（只解析 frontmatter）
+      ├── skills.py     读取 ~/.sevolo/skills 和 .sevolo/skills 下的 SKILL.md（只解析 frontmatter）
       ├── extensions/   内置扩展：危险命令确认、长输出截断、上下文压缩
       ├── plan.py       计划模式的命令白名单检查
       ├── swarm.py      Swarm 模式：派发后台子 Agent + 管理工具
@@ -71,11 +73,11 @@ def register(agent):
 
 - `permission_gate`：危险命令（`rm -rf`、`sudo`、`git push` 等）先请用户确认，拒绝则拦截
 - `output_limit`：工具输出超过 4000 字符时截断
-- `compact`：上下文超过阈值时，总结较早的消息（保留最近几条原文，切点不落在工具结果上），原文存档到 `.devagent/history/`，摘要里写明存档路径
+- `compact`：上下文超过阈值时，总结较早的消息（保留最近几条原文，切点不落在工具结果上），原文存档到 `.sevolo/history/`，摘要里写明存档路径
 
 ### Skills（技能）
 
-一个 skill 是 `<目录>/<名字>/SKILL.md`：开头是 `---` 包起来的 frontmatter，至少有 `name` 和 `description`，后面是正文。全局的放 `~/.devagent/skills/`，项目的放当前目录的 `.devagent/skills/`，同名时项目的生效。
+一个 skill 是 `<目录>/<名字>/SKILL.md`：开头是 `---` 包起来的 frontmatter，至少有 `name` 和 `description`，后面是正文。全局的放 `~/.sevolo/skills/`，项目的放当前目录的 `.sevolo/skills/`，同名时项目的生效。
 
 ```markdown
 ---
@@ -99,32 +101,45 @@ Ctrl+C 通过向工作线程注入 `KeyboardInterrupt` 实现，但线程阻塞�
 
 ## 安装与运行
 
-需要 Python 3.10+。Windows 上需要安装 Git Bash。
+需要 Python 3.10+ 和 Bash。Windows 上请安装 Git Bash。建议在独立虚拟环境中，从仓库根目录以可编辑模式安装，方便 Sevolo 修改和验证自己的源码。
 
 ```bash
-pip install -e .
-devagent                     # 交互模式
-devagent "统计当前目录下 Python 文件的总行数"   # 单次任务
+python -m pip install -e .
+sevolo --self-check         # 离线验证，无需 API 密钥
 ```
 
-配置优先级：环境变量 > `~/.devagent/config.json` > 默认值。
+### 从 DevAgent 迁移
+
+旧目录不会被自动移动或删除。首次切换时，请按需迁移：
+
+1. 将 `~/.devagent/config.json` 复制到 `~/.sevolo/config.json`。若新文件已经存在，手动合并需要的字段。将环境变量前缀 `DEVAGENT_` 改为 `SEVOLO_`。
+2. 全局数据从 `~/.devagent/` 迁往 `~/.sevolo/`，项目数据从项目中的 `.devagent/` 迁往 `.sevolo/`。按需复制工具、技能、扩展和会话，检查脚本里的旧路径、扩展的 Python 导入和 MCP 启动命令。
+3. 保留旧快照在原目录。旧包名与新包名不同，不能混用快照。首次正常启动会建立 Sevolo 的已验证快照。
+
+### 配置与启动
+
+配置优先级：环境变量 > `~/.sevolo/config.json` > 默认值。
 
 ```bash
-export DEVAGENT_API=anthropic          # chat / responses / anthropic
-export DEVAGENT_MODEL=claude-sonnet-4-5
-export DEVAGENT_BASE_URL=https://api.anthropic.com
-export DEVAGENT_API_KEY=...
-export DEVAGENT_EFFORT=high             # 可选：none / low / medium / high / xhigh / max
+export SEVOLO_API=anthropic          # chat / responses / anthropic
+export SEVOLO_MODEL=claude-sonnet-4-5
+export SEVOLO_BASE_URL=https://api.anthropic.com
+export SEVOLO_API_KEY=...
+export SEVOLO_EFFORT=high             # 可选：none / low / medium / high / xhigh / max
+
+sevolo                                  # 交互模式
+sevolo "统计当前目录下 Python 文件的总行数"   # 单次任务
+python -m sevolo                        # 也可从 Python 模块启动
 ```
 
 思考强度也可以在交互模式里用 `/effort <档位>` 随时调整，`/effort default` 恢复为不发（用模型默认值）。各协议自动映射：chat 发 `reasoning_effort`，responses 发 `reasoning.effort`，anthropic 发 `output_config.effort`（Anthropic 新模型关不掉思考，`none` 按 `low` 发）。网关或模型不认识这个参数（返回 400 / 422）时，自动去掉它重发一次并提示，之后按模型默认值继续。
 
-MCP Server 写在 `~/.devagent/config.json` 里（仓库自带一个示范 Server，提供 `calculate`、`get_system_time` 两个工具）：
+MCP Server 写在 `~/.sevolo/config.json` 里（仓库自带一个示范 Server，提供 `calculate`、`get_system_time` 两个工具）：
 
 ```json
 {
   "mcp_servers": {
-    "demo": { "command": "python", "args": ["-m", "devagent.demo_server"] }
+    "demo": { "command": "python", "args": ["-m", "sevolo.demo_server"] }
   }
 }
 ```
@@ -171,18 +186,18 @@ MCP Server 写在 `~/.devagent/config.json` 里（仓库自带一个示范 Serve
 任务后检查失败，先试跑任务前快照。启动失败则试跑上一次已验证快照。旧版本也失败时保留当前文件，避免因缺少 Bash 或依赖而误回滚。恢复后再运行一次检查。最近一次通过验证的快照会在清理时保留。启动恢复前另外备份当前源码。
 
 ```bash
-devagent --self-check         # 只检查，成功返回 0，失败返回非零
-devagent --self-check --live  # 使用配置的模型，可能计费，失败不会触发回滚
-devagent --rollback           # 查看快照
-devagent --rollback <id>      # 手动恢复
-devagent --no-recover         # 禁止启动时自动恢复
+sevolo --self-check         # 只检查，成功返回 0，失败返回非零
+sevolo --self-check --live  # 使用配置的模型，可能计费，失败不会触发回滚
+sevolo --rollback           # 查看快照
+sevolo --rollback <id>      # 手动恢复
+sevolo --no-recover         # 禁止启动时自动恢复
 python rescue.py              # 在源码根目录执行，适用于启动入口损坏
 python -m unittest discover -s tests -v
 ```
 
 在线验证只允许一次固定的 `cat probe.txt` 调用，使用临时目录，不加载用户工具、MCP、项目指令或第三方扩展。检查覆盖单任务模式，未覆盖交互式流式输出。自动检查仅验证 Chat 协议，其他协议可用在线模式验证。临时目录不提供操作系统沙箱。
 
-救援脚本依赖本安装目录在此版本正常启动后留下的已验证快照。恢复只覆盖 `devagent/` 包内的 Python 源码，可能移除快照之后新增的 Python 文件。它无法修复解释器、依赖、用户配置或损坏的快照。恢复后重启进程使用新源码。
+救援脚本依赖本安装目录在此版本正常启动后留下的已验证快照。恢复只覆盖 `sevolo/` 包内的 Python 源码，可能移除快照之后新增的 Python 文件。它无法修复解释器、依赖、用户配置或损坏的快照。恢复后重启进程使用新源码。
 
 ### 流式输出与思考折叠
 
@@ -208,7 +223,7 @@ python -m unittest discover -s tests -v
 
 ### 会话持久化
 
-对话不再只存在内存里。每次启动开一个新会话，目录在 `~/.devagent/sessions/<id>/`：
+对话不再只存在内存里。每次启动开一个新会话，目录在 `~/.sevolo/sessions/<id>/`：
 
 ```
 <id>/meta.json      创建 / 更新时间、目录、协议、模型、标题、条数、用量

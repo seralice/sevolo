@@ -9,7 +9,7 @@
 所以"改坏"只会影响**下一次启动**；当前会话可以照常用 /rollback 把文件恢复，再重启就没事了。
 真正危险的是"改坏了还重启"，这时由 boot.py 在 import 之前检查并自动恢复。
 
-快照只覆盖 devagent 包本身（能弄坏启动的就是它）。用户写的扩展出错时 load_extensions 已经会跳过。
+快照只覆盖 sevolo 包本身（能弄坏启动的就是它）。用户写的扩展出错时 load_extensions 已经会跳过。
 """
 import hashlib
 import json
@@ -23,9 +23,9 @@ import time
 import uuid
 from pathlib import Path
 
-HOME_DIR = Path.home() / ".devagent"  # config.py 损坏时仍能恢复
+HOME_DIR = Path.home() / ".sevolo"  # config.py 损坏时仍能恢复
 
-PKG_DIR = Path(__file__).resolve().parent     # 被快照的目录：devagent/
+PKG_DIR = Path(__file__).resolve().parent     # 被快照的目录：sevolo/
 REPO_DIR = PKG_DIR.parent                     # 给自检子进程用的 sys.path
 STORE = HOME_DIR / "snapshots"
 GOOD = STORE / "last_good.json"               # 上一份"自检通过"的快照 id
@@ -51,9 +51,9 @@ def create(tag="task"):
     digest = _digest(PKG_DIR)
     sid = f"{time.strftime('%Y%m%d-%H%M%S')}-{tag}-{uuid.uuid4().hex[:8]}"
     path = STORE / sid
-    shutil.copytree(PKG_DIR, path / "devagent", ignore=IGNORE)
+    shutil.copytree(PKG_DIR, path / "sevolo", ignore=IGNORE)
     meta = {"root": str(REPO_DIR), "id": sid, "tag": tag, "digest": digest, "created": time.strftime("%Y-%m-%d %H:%M:%S"),
-            "files": len(list((path / "devagent").rglob("*.py")))}
+            "files": len(list((path / "sevolo").rglob("*.py")))}
     (path / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
     _prune(keep=sid)
     return meta
@@ -72,7 +72,7 @@ def _prune(keep=None):
 def verified_source(sid):
     if not sid or Path(sid).name != sid or sid in (".", ".."):
         raise ValueError("快照 ID 无效")
-    src = STORE / sid / "devagent"
+    src = STORE / sid / "sevolo"
     if not src.is_dir():
         raise FileNotFoundError(f"没有快照 {sid}")
     meta = json.loads((src.parent / "meta.json").read_text(encoding="utf-8"))
@@ -128,7 +128,7 @@ def mark_good():
         try:
             meta = json.loads(meta_file.read_text(encoding="utf-8"))
             if (meta.get("root") == str(REPO_DIR) and meta.get("digest") == digest
-                    and _digest(meta_file.parent / "devagent") == digest):
+                    and _digest(meta_file.parent / "sevolo") == digest):
                 return previous
         except Exception:
             pass
@@ -146,31 +146,31 @@ def self_check(timeout=30, *, live=False, root=REPO_DIR):
     try:
         settings = None
         if live:
-            from devagent.config import load_config, DEFAULTS
+            from sevolo.config import load_config, DEFAULTS
             config = load_config()
             if not config["api_key"]:
                 return False, "未配置模型 API key"
             settings = {k: config[k] for k in DEFAULTS}
-        with tempfile.TemporaryDirectory(prefix="devagent-check-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="sevolo-check-") as tmp:
             env = {k: v for k, v in os.environ.items()
-                   if not k.upper().startswith(("DEVAGENT_", "OPENAI_", "ANTHROPIC_"))
+                   if not k.upper().startswith(("SEVOLO_", "OPENAI_", "ANTHROPIC_"))
                    and k.upper() not in ("BASH_ENV", "ENV")}
             if not live:
                 env["NO_PROXY"] = "*"
                 env["no_proxy"] = "*"
-            if os.getenv("DEVAGENT_BASH"):
-                env["DEVAGENT_BASH"] = os.environ["DEVAGENT_BASH"]
+            if os.getenv("SEVOLO_BASH"):
+                env["SEVOLO_BASH"] = os.environ["SEVOLO_BASH"]
             env.update(HOME=tmp, USERPROFILE=tmp, PYTHONIOENCODING="utf-8")
             # 使用无缓存副本，避免同一秒内等长改写命中旧 .pyc。
-            if not (root / "devagent" / "__init__.py").is_file():
-                return False, "缺少 devagent/__init__.py"
+            if not (root / "sevolo" / "__init__.py").is_file():
+                return False, "缺少 sevolo/__init__.py"
             work = Path(tmp) / "work"
             work.mkdir()
-            shutil.copytree(root / "devagent", Path(tmp) / "devagent", ignore=IGNORE)
+            shutil.copytree(root / "sevolo", Path(tmp) / "sevolo", ignore=IGNORE)
             user_site = site.getusersitepackages() if site.ENABLE_USER_SITE else ""
             code = ("import sys, site; sys.path.insert(0, sys.argv[1]); "
                     "sys.argv[2] and site.addsitedir(sys.argv[2]); "
-                    "from devagent.probe import run; run()")
+                    "from sevolo.probe import run; run()")
             result = subprocess.run(
                 [sys.executable, "-I", "-X", "utf8", "-c", code, tmp, user_site],
                 input=json.dumps(settings), cwd=work, env=env, capture_output=True,
@@ -179,7 +179,7 @@ def self_check(timeout=30, *, live=False, root=REPO_DIR):
         return False, "自检超时"
     except Exception as exc:
         return False, type(exc).__name__ if live else str(exc)
-    if result.returncode == 0 and result.stdout.rstrip().endswith("DEVAGENT_PROBE_OK"):
+    if result.returncode == 0 and result.stdout.rstrip().endswith("SEVOLO_PROBE_OK"):
         return True, "启动 → " + ("在线模型" if live else "模拟模型") + " → Bash → 结果回填  ✓"
     if live:
         return False, "在线验证失败，检查模型连接、工具调用支持和返回格式。源码未回滚。"
