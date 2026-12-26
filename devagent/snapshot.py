@@ -1,4 +1,4 @@
-"""自举自救：改自己之前拍快照，改完自检（子进程 import 一遍），起不来就用上一份验证过的快照恢复。
+"""自举自救：改自己之前拍快照，改完自检（新进程启动并完成 Bash 往返），起不来就用上一份验证过的快照恢复。
 
 参考的三个实现：
 - opencode / Cline：每一步模型调用前后各拍一次快照，`/undo` 能连文件一起回；
@@ -13,13 +13,17 @@
 """
 import hashlib
 import json
+import os
 import shutil
+import site
 import subprocess
 import sys
+import tempfile
 import time
+import uuid
 from pathlib import Path
 
-from devagent.config import HOME_DIR
+HOME_DIR = Path.home() / ".devagent"  # config.py 损坏时仍能恢复
 
 PKG_DIR = Path(__file__).resolve().parent     # 被快照的目录：devagent/
 REPO_DIR = PKG_DIR.parent                     # 给自检子进程用的 sys.path
@@ -45,31 +49,43 @@ def create(tag="task"):
     """拍一份快照，返回 id。tag 只是给人看的（task / good / manual）。"""
     STORE.mkdir(parents=True, exist_ok=True)
     digest = _digest(PKG_DIR)
-    sid = f"{time.strftime('%Y%m%d-%H%M%S')}-{tag}"
+    sid = f"{time.strftime('%Y%m%d-%H%M%S')}-{tag}-{uuid.uuid4().hex[:8]}"
     path = STORE / sid
-    if path.exists():  # 同一秒拍两次，加个后缀
-        sid += f"-{int(time.time() * 1000) % 1000}"
-        path = STORE / sid
     shutil.copytree(PKG_DIR, path / "devagent", ignore=IGNORE)
-    meta = {"id": sid, "tag": tag, "digest": digest, "created": time.strftime("%Y-%m-%d %H:%M:%S"),
+    meta = {"root": str(REPO_DIR), "id": sid, "tag": tag, "digest": digest, "created": time.strftime("%Y-%m-%d %H:%M:%S"),
             "files": len(list((path / "devagent").rglob("*.py")))}
     (path / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
-    _prune()
+    _prune(keep=sid)
     return meta
 
 
-def _prune():
-    folders = sorted(p for p in STORE.glob("*/") if (p / "meta.json").is_file())
+def _prune(keep=None):
+    folders = sorted((p for p in STORE.glob("*/") if (p / "meta.json").is_file()),
+                     key=lambda p: (p / "meta.json").stat().st_mtime_ns)
+    protected = last_good()
     for folder in folders[:-MAX_KEEP]:
+        if folder.name in (protected, keep):
+            continue
         shutil.rmtree(folder, ignore_errors=True)
 
 
-def restore(sid):
-    """把快照里的源码覆盖回来，并删掉快照之后新增的 .py（新文件也可能是坏的）。
-    只动 devagent 包目录，不碰工作区其他文件，也不碰 git。"""
+def verified_source(sid):
+    if not sid or Path(sid).name != sid or sid in (".", ".."):
+        raise ValueError("快照 ID 无效")
     src = STORE / sid / "devagent"
     if not src.is_dir():
         raise FileNotFoundError(f"没有快照 {sid}")
+    meta = json.loads((src.parent / "meta.json").read_text(encoding="utf-8"))
+    if meta.get("root", str(REPO_DIR)) != str(REPO_DIR):
+        raise ValueError("快照来自另一个安装目录")
+    if _digest(src) != meta["digest"]:
+        raise ValueError("快照内容不完整，取消恢复")
+    return src
+
+
+def restore(sid):
+    """恢复包内 Python 文件，清除不再属于快照的源码和旧字节码。"""
+    src = verified_source(sid)
     known = {p.relative_to(src) for p in src.rglob("*.py")}
     for rel in known:
         dst = PKG_DIR / rel
@@ -78,6 +94,8 @@ def restore(sid):
     for f in PKG_DIR.rglob("*.py"):
         if f.relative_to(PKG_DIR) not in known:
             f.unlink()
+    for f in PKG_DIR.rglob("__pycache__/*.pyc"):
+        f.unlink(missing_ok=True)
     return sid
 
 
@@ -108,43 +126,76 @@ def mark_good():
     if previous:
         meta_file = STORE / previous / "meta.json"
         try:
-            if json.loads(meta_file.read_text(encoding="utf-8")).get("digest") == digest:
+            meta = json.loads(meta_file.read_text(encoding="utf-8"))
+            if (meta.get("root") == str(REPO_DIR) and meta.get("digest") == digest
+                    and _digest(meta_file.parent / "devagent") == digest):
                 return previous
         except Exception:
             pass
     meta = create("good")
-    GOOD.write_text(json.dumps({"id": meta["id"], "digest": meta["digest"]}, ensure_ascii=False), encoding="utf-8")
+    tmp = GOOD.with_suffix(".tmp-" + meta["id"])
+    tmp.write_text(json.dumps({"id": meta["id"], "digest": meta["digest"]}, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(GOOD)
     return meta["id"]
 
 
 # ---------- 自检 ----------
 
-CHECK_CODE = (
-    "import sys; sys.path.insert(0, {root!r});"
-    "import devagent.agent, devagent.cli, devagent.repl, devagent.swarm, devagent.subagents;"
-    "import devagent.providers, devagent.clipboard, devagent.snapshot, devagent.boot, devagent.commands;"
-    "from devagent.prompt import build_system_prompt;"
-    "from devagent.config import load_config;"
-    "print('ok')"
-)
-
-
-def self_check(timeout=30):
-    """在独立子进程里 import 一遍所有模块，模拟一次"启动"。返回 (ok, 输出)。
-
-    用子进程是因为：当前进程已经 import 过旧模块，在进程里 import 只会拿到缓存，
-    测不出"改完的文件能不能启动"。加 -I 保证不会捡到当前目录里的同名文件。"""
-    code = CHECK_CODE.format(root=str(REPO_DIR))
+def self_check(timeout=30, *, live=False, root=REPO_DIR):
+    """隔离用户目录和字节码缓存。只有手动 --live 才读取真实模型设置。"""
     try:
-        r = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=timeout, cwd=str(REPO_DIR))
-    except Exception as e:
-        return False, repr(e)
-    output = (r.stdout + r.stderr).strip()
-    return r.returncode == 0 and output.endswith("ok"), output
+        settings = None
+        if live:
+            from devagent.config import load_config, DEFAULTS
+            config = load_config()
+            if not config["api_key"]:
+                return False, "未配置模型 API key"
+            settings = {k: config[k] for k in DEFAULTS}
+        with tempfile.TemporaryDirectory(prefix="devagent-check-") as tmp:
+            env = {k: v for k, v in os.environ.items()
+                   if not k.upper().startswith(("DEVAGENT_", "OPENAI_", "ANTHROPIC_"))
+                   and k.upper() not in ("BASH_ENV", "ENV")}
+            if not live:
+                env["NO_PROXY"] = "*"
+                env["no_proxy"] = "*"
+            if os.getenv("DEVAGENT_BASH"):
+                env["DEVAGENT_BASH"] = os.environ["DEVAGENT_BASH"]
+            env.update(HOME=tmp, USERPROFILE=tmp, PYTHONIOENCODING="utf-8")
+            # 使用无缓存副本，避免同一秒内等长改写命中旧 .pyc。
+            if not (root / "devagent" / "__init__.py").is_file():
+                return False, "缺少 devagent/__init__.py"
+            work = Path(tmp) / "work"
+            work.mkdir()
+            shutil.copytree(root / "devagent", Path(tmp) / "devagent", ignore=IGNORE)
+            user_site = site.getusersitepackages() if site.ENABLE_USER_SITE else ""
+            code = ("import sys, site; sys.path.insert(0, sys.argv[1]); "
+                    "sys.argv[2] and site.addsitedir(sys.argv[2]); "
+                    "from devagent.probe import run; run()")
+            result = subprocess.run(
+                [sys.executable, "-I", "-X", "utf8", "-c", code, tmp, user_site],
+                input=json.dumps(settings), cwd=work, env=env, capture_output=True,
+                encoding="utf-8", errors="replace", timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return False, "自检超时"
+    except Exception as exc:
+        return False, type(exc).__name__ if live else str(exc)
+    if result.returncode == 0 and result.stdout.rstrip().endswith("DEVAGENT_PROBE_OK"):
+        return True, "启动 → " + ("在线模型" if live else "模拟模型") + " → Bash → 结果回填  ✓"
+    if live:
+        return False, "在线验证失败，检查模型连接、工具调用支持和返回格式。源码未回滚。"
+    return False, (result.stdout + result.stderr).strip()[-1600:] or "自检进程异常退出"
 
 
-# ---------- 每个任务前后 ----------
+def recover(sid):
+    """先在相同环境试跑旧快照，避免因缺少依赖、Bash 不可用而覆盖源码。"""
+    ok, detail = self_check(root=verified_source(sid).parent)
+    if not ok:
+        return False, "旧快照也未通过自检，保留当前文件。\n" + detail
+    if sid == last_good():
+        create("before-recovery")
+    restore(sid)
+    return self_check(root=REPO_DIR)
+
 
 class Guard:
     """挂在 cli.run_one 上的守门人：任务前拍快照，任务后自检，坏了就回滚到任务前的状态。"""
@@ -155,6 +206,7 @@ class Guard:
         self.before_digest = None
 
     def task_started(self):
+        self.before = self.before_digest = None
         try:
             self.before_digest = _digest(PKG_DIR)
             self.before = create("task")["id"]
@@ -163,18 +215,24 @@ class Guard:
             self.ui.info(f"[快照失败，本次改动无法自动回滚] {e!r}")
 
     def task_finished(self):
+        if self.before_digest == _digest(PKG_DIR):
+            return True
         ok, detail = self_check()
         if ok:
-            mark_good()
-            return True
-        changed = self.before_digest is not None and _digest(PKG_DIR) != self.before_digest
-        if self.before and changed:
             try:
-                restore(self.before)
-                self.ui.error("改动后自检失败，已自动回滚到本次任务开始前的源码（当前进程不受影响）")
-            except Exception as e:
-                self.ui.error(f"自检失败，自动回滚也失败了：{e!r}")
-        if not changed:
-            self.ui.error("源码在本次任务中没有变化，所以没有回滚（问题不在这份改动上）")
-        self.ui.error("自检输出：\n" + "\n".join(detail.splitlines()[-15:]))
+                mark_good()
+            except OSError as exc:
+                self.ui.error(f"记录快照失败：{exc}")
+            self.ui.info("源码自检通过 · 重启后生效")
+            return True
+        self.ui.error("源码自检失败\n" + detail)
+        if self.before:
+            try:
+                ok, reason = recover(self.before)
+                if ok:
+                    self.ui.info("已恢复任务前源码并重新验证 Bash 调用")
+                else:
+                    self.ui.error(reason)
+            except Exception as exc:
+                self.ui.error(f"恢复失败：{exc!r}")
         return False

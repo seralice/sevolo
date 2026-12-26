@@ -5,7 +5,16 @@
 - **能力自举**：模型需要的新能力，自己写成脚本存进 `tools/`，之后的任务会在系统提示词里看到这些脚本，直接复用。
 - **行为自举**：需要改变自身行为时（比如禁止某类命令），模型自己写一个扩展存进 `extensions/`，挂到生命周期钩子上，下一个任务开始时自动加载。
 
-工具和扩展分两级：`~/.devagent/` 下的全局生效，当前目录 `.devagent/` 下的只对当前项目生效。系统提示词要求模型默认写全局，只有规则明显只属于当前项目时才写项目目录；`/extensions` 列出已加载的扩展和它们来自哪一级（内置 / 全局 / 项目）。
+可跨项目复用的脚本默认放在 `~/.devagent/tools/`，依赖项目路径或私有配置的脚本放在当前目录的 `.devagent/tools/`。临时操作无需保存。输入 `/extensions` 查看已加载的扩展。
+
+| 交互命令 | 用途 |
+| --- | --- |
+| `/tools` | 分组列出工具、路径与数量 |
+| `/tools global report.sh` | 从当前项目移到全局，迁移前请确认脚本不含私有信息 |
+| `/tools project report.sh` | 从全局移入当前项目，其他项目将不再看到它 |
+| `/check` | 用新进程对磁盘上的源码做离线自检 |
+
+迁移命令提供方向和文件名补全，支持带空格的单个文件名（直接输入，无需加引号）。不会执行脚本或覆盖已有文件。下一次提问时工具清单更新。
 
 ## 架构
 
@@ -120,7 +129,7 @@ MCP Server 写在 `~/.devagent/config.json` 里（仓库自带一个示范 Serve
 }
 ```
 
-交互模式下的命令：`/help`、`/model`、`/api`、`/effort`、`/usage`、`/clear`、`/session`、`/resume`、`/system`、`/plan`、`/swarm`、`/agents`、`/agent`、`/back`、`/send`、`/kill`、`/snapshot`、`/rollback`、`/exit`。
+交互模式下的命令：`/help`、`/check`、`/tools`、`/model`、`/api`、`/effort`、`/usage`、`/clear`、`/session`、`/resume`、`/system`、`/plan`、`/swarm`、`/agents`、`/agent`、`/back`、`/send`、`/kill`、`/snapshot`、`/rollback`、`/exit`。
 
 ### 计划模式
 
@@ -157,23 +166,23 @@ MCP Server 写在 `~/.devagent/config.json` 里（仓库自带一个示范 Serve
 
 ### 自举自救
 
-改自己最容易出的事故是"改完起不来，下次启动直接崩"。三层防护：
+启动时、任务修改了包内 Python 源码后，自动运行离线检查。新进程使用临时用户目录、无缓存源码副本和单任务 CLI 入口，通过 OpenAI Chat 适配器发起两轮请求。SDK 网络调用由本地模拟响应替代。第一轮请求 Bash 读取临时文件中的随机串，第二轮核对工具调用 ID、退出码、回填内容和最终回答。自动检查不消耗模型额度。
 
-1. **任务前快照**：每个任务开始前把 `devagent/` 包复制到 `~/.devagent/snapshots/<时间>-task`，最多留 20 份
-2. **任务后自检**：在独立子进程里 import 一遍所有模块（测的是改完的文件，不是当前进程里的缓存）；失败且源码确实
-   变过，自动回滚到任务开始前的状态，并把错误输出给用户
-3. **启动自检**：`devagent` 的入口是 `boot.py` 而不是 `cli.py`，它在 import 之前先自检；起不来就用
-   `~/.devagent/snapshots/last_good` 恢复再启动
-
-因为 Python 的模块在启动时就加载完了，**改坏不会影响当前会话**，所以 `/rollback` 在会话里就能把文件救回来，
-重启即可。快照只覆盖 devagent 包本身；git 仍然是最外层的兜底。
+任务后检查失败，先试跑任务前快照。启动失败则试跑上一次已验证快照。旧版本也失败时保留当前文件，避免因缺少 Bash 或依赖而误回滚。恢复后再运行一次检查。最近一次通过验证的快照会在清理时保留。启动恢复前另外备份当前源码。
 
 ```bash
-devagent --rollback          # 列出快照
-devagent --rollback <id>     # 恢复指定快照
-devagent --self-check        # 只自检
-devagent --no-recover        # 自检失败时不要自动回滚（调试用）
+devagent --self-check         # 只检查，成功返回 0，失败返回非零
+devagent --self-check --live  # 使用配置的模型，可能计费，失败不会触发回滚
+devagent --rollback           # 查看快照
+devagent --rollback <id>      # 手动恢复
+devagent --no-recover         # 禁止启动时自动恢复
+python rescue.py              # 在源码根目录执行，适用于启动入口损坏
+python -m unittest discover -s tests -v
 ```
+
+在线验证只允许一次固定的 `cat probe.txt` 调用，使用临时目录，不加载用户工具、MCP、项目指令或第三方扩展。检查覆盖单任务模式，未覆盖交互式流式输出。自动检查仅验证 Chat 协议，其他协议可用在线模式验证。临时目录不提供操作系统沙箱。
+
+救援脚本依赖本安装目录在此版本正常启动后留下的已验证快照。恢复只覆盖 `devagent/` 包内的 Python 源码，可能移除快照之后新增的 Python 文件。它无法修复解释器、依赖、用户配置或损坏的快照。恢复后重启进程使用新源码。
 
 ### 流式输出与思考折叠
 

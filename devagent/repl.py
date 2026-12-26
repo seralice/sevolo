@@ -64,9 +64,24 @@ STYLE = Style.from_dict({
 
 
 class CommandCompleter(Completer):
+    def __init__(self, cwd):
+        self.cwd = cwd
+
     def get_completions(self, document, complete_event):
         text = document.text_before_cursor
-        if text.startswith("/") and " " not in text:
+        if text.startswith("/tools "):
+            from devagent.toolbox import directories, scripts
+            target, space, prefix = text[7:].partition(" ")
+            if not space:
+                for scope in ("global", "project"):
+                    if scope.startswith(target):
+                        yield Completion(scope + " ", start_position=-len(target))
+            elif target in ("global", "project"):
+                source = "project" if target == "global" else "global"
+                for path in scripts(directories(self.cwd)[source]):
+                    if path.name.startswith(prefix):
+                        yield Completion(path.name, start_position=-len(prefix), display_meta=f"{source} → {target}")
+        elif text.startswith("/") and " " not in text:
             for name, (_, desc) in COMMANDS.items():
                 if name.startswith(text):
                     yield Completion(name, start_position=-len(text), display_meta=desc)
@@ -90,7 +105,7 @@ class Repl:
         # 历史文件写不进去时 append_to_history 会抛异常，输入框就不会清空；不依赖入口是否建过目录
         HOME_DIR.mkdir(parents=True, exist_ok=True)
         self.buffer = Buffer(multiline=True, history=FileHistory(str(HOME_DIR / "history")),
-                             completer=CommandCompleter(), complete_while_typing=True,
+                             completer=CommandCompleter(agent.cwd), complete_while_typing=True,
                              auto_suggest=AutoSuggestFromHistory(), accept_handler=self.on_accept)
         self.app = Application(layout=self.build_layout(), key_bindings=merge_key_bindings([load_key_bindings(), self.keys()]),
                                style=STYLE, full_screen=False, refresh_interval=0.15, erase_when_done=True)
@@ -165,11 +180,14 @@ class Repl:
             return "输入 y 确认，其他任意内容拒绝"
         if self.busy():
             return "可以先输入下一句，任务结束后再发送"
-        return '问点什么，例如 "当前目录有哪些文件"'
+        return '描述任务，或输入 / 查找命令'
 
     def meta_text(self):
         a = self.agent
         rows = [("class:meta.mode", a.config["api"]), ("class:meta", f" · {a.config['model']}")]
+        for enabled, label in ((a.plan_mode, "PLAN"), (a.swarm_mode, "SWARM")):
+            if enabled:
+                rows.append(("class:meta.mode", f"  {label}"))
         if a.config.get("effort"):
             rows.append(("class:meta", f" · {a.config['effort']}"))
         if self.focus is not None:

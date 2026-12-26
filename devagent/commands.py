@@ -1,6 +1,6 @@
 """斜杠命令：以 / 开头的输入不发给模型，由这里处理。每个命令是一个函数 fn(agent, arg)，arg 是命令后面的文字。"""
 from devagent import session as session_store
-from devagent import snapshot, ui
+from devagent import snapshot, toolbox, ui
 from devagent.subagents import RUNNING, WAITING
 from devagent.prompt import build_system_prompt
 from devagent.providers import EFFORTS, PROVIDERS
@@ -11,6 +11,33 @@ from devagent.providers import EFFORTS, PROVIDERS
 def cmd_help(agent, arg):
     for name, (_, desc) in COMMANDS.items():
         ui.plain(f"{name:<10}{desc}")
+
+
+def cmd_check(agent, arg):
+    if arg:
+        ui.error("用 /check 做离线检查。在线验证请在终端运行 devagent --self-check --live")
+        return
+    ok, detail = snapshot.self_check()
+    (ui.info if ok else ui.error)(detail)
+
+
+def cmd_tools(agent, arg):
+    try:
+        if arg:
+            target, _, name = arg.partition(" ")
+            dst = toolbox.move(agent.cwd, target, name.strip())
+            ui.info(f"已移动到 {dst}，下次提问时生效")
+            return
+        for scope, folder in toolbox.directories(agent.cwd).items():
+            items = toolbox.scripts(folder)
+            ui.plain(f"{scope}  ·  {folder}  ·  {len(items)} 个工具")
+            for path in items:
+                ui.plain(f"  {path.name}")
+        ui.info("/tools global 文件名  提升到全局    /tools project 文件名  移入当前项目")
+    except FileExistsError:
+        ui.error("目标已有同名文件，未覆盖")
+    except (OSError, ValueError) as exc:
+        ui.error(str(exc))
 
 
 def cmd_system(agent, arg):
@@ -274,6 +301,8 @@ COMMANDS = {
     "/session": (cmd_session, "当前会话的 id、路径和消息数"),
     "/resume": (cmd_resume, "列出或恢复之前的会话：/resume <序号|id>"),
     "/system": (cmd_system, "查看当前的系统提示词"),
+    "/tools": (cmd_tools, "查看或迁移工具 · /tools global|project 文件名"),
+    "/check": (cmd_check, "离线检查启动、模型工具调用与 Bash"),
     "/extensions": (cmd_extensions, "列出已加载的扩展和它们来自哪一级"),
     "/think": (cmd_think, "查看上一次的完整思考内容（也可以按 Ctrl+O）"),
     "/plan": (cmd_plan, "计划模式开关：/plan on | /plan off，不带参数则切换"),

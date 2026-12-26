@@ -317,20 +317,23 @@ def status(delta, seconds, model):
 
 
 def banner_renderable(agent):
-    def row(key, desc):
-        return Text(" " * INDENT) + Text(f"{key:<10}", f"bold {TEXT}") + Text(desc, MUTED)
+    pad = " " * INDENT
+    title = Text(pad + "◆ DevAgent", f"bold {PRIMARY}")
+    title.append(f"   {agent.config['model']}  /  {agent.config['api']}", TEXT)
+    location = Text(pad + str(agent.cwd), MUTED, overflow="ellipsis", no_wrap=True)
+
+    def shortcuts(*pairs):
+        line = Text(pad)
+        for key, label in pairs:
+            line.append(key, f"bold {CYAN}")
+            line.append(f" {label}    ", TEXT)
+        return line
 
     return Group(
-        Text(" " * INDENT) + Text("dev", MUTED) + Text("agent", f"bold {TEXT}") + Text("  v0.1  ", MUTED)
-        + Text("只有一个 bash 工具的自举 Agent", MUTED),
-        Text(),
-        row("/help", "查看所有命令"),
-        row("/resume", "找回之前的会话"),
-        row("/model", "切换模型"),
-        row("↑ ↓", "翻输入历史"),
-        row("Ctrl+C", "中断任务；空输入时连按两次退出"),
-        row("Ctrl+O", "查看上一次的完整思考"),
-        Text(),
+        Text(), title, location, Text(),
+        shortcuts(("/resume", "恢复会话"), ("/tools", "工具箱"), ("/check", "自检")),
+        shortcuts(("/plan", "计划"), ("/swarm", "协作"), ("/help", "全部命令")),
+        Text(pad + "↑ ↓ 历史    Ctrl+C 中断    Ctrl+O 思考记录", MUTED), Text(),
     )
 
 

@@ -5,14 +5,13 @@
 （snapshot 是延迟导入的），所以只要 boot.py 自己没坏，就总有一次自救的机会。
 
     devagent                 正常启动（启动前自检，失败自动回滚）
-    devagent --self-check    只自检，打印结果后退出
+    devagent --self-check    离线自检，追加 --live 使用真实模型
     devagent --rollback      列出快照
     devagent --rollback <id> 恢复指定快照，然后退出
     devagent --no-recover    自检失败时不要自动回滚（调试用）
 """
 import sys
 
-FLAGS = ("--self-check", "--rollback", "--no-recover")
 
 
 def _log(message):
@@ -28,9 +27,12 @@ def main():
     args = sys.argv[1:]
     from devagent import snapshot
 
-    if "--self-check" in args:
-        ok, detail = _check()
-        print(detail.splitlines()[-1] if detail else "")
+    if args[:1] == ["--self-check"]:
+        if args[1:] not in ([], ["--live"]):
+            raise SystemExit("用法：devagent --self-check [--live]")
+        live = "--live" in args
+        ok, detail = snapshot.self_check(timeout=90 if live else 30, live=live)
+        print(detail)
         raise SystemExit(0 if ok else 1)
 
     if "--rollback" in args:
@@ -48,19 +50,19 @@ def main():
 
     ok, detail = _check()
     if not ok:
-        _log("[启动自检失败] 源码 import 不起来，可能刚被改坏：")
+        _log("[启动自检失败] 启动或 Bash 往返失败：")
         for line in detail.splitlines()[-12:]:
             _log("  " + line)
         last = snapshot.last_good()
         if last and "--no-recover" not in args:
             try:
-                snapshot.restore(last)
-                _log(f"已自动恢复到上一份已验证快照 {last}，重新自检：")
-                ok, detail = _check()
+                ok, detail = snapshot.recover(last)
+                if not ok:
+                    _log(detail)
             except Exception as e:
                 _log(f"自动恢复失败：{e!r}")
         if not ok:
-            _log("仍然无法启动。手动恢复：devagent --rollback <id>，或 git checkout -- devagent/")
+            _log("仍然无法启动。手动恢复：devagent --rollback <id>，或在源码根目录运行 python rescue.py")
             raise SystemExit(1)
         _log("恢复成功。")
 
