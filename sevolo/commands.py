@@ -49,7 +49,13 @@ def cmd_memory(agent, arg):
     try:
         if not arg or arg == "list":
             state = "开启" if memory.external(agent.config) else "关闭"
-            ui.info(f"外部记忆 {state} · /memory compat on|off")
+            root = memory.project_root(agent.cwd)
+            selected = memory.guidance(root)
+            ui.info(f"项目说明 {selected[0] if selected else '无'} · Claude Code 自动记忆 {state}")
+            if memory.external(agent.config):
+                directory = memory.claude_directory(root, agent.config)
+                ui.info(f"记忆目录 {directory}" if directory else "未找到当前项目的 Claude Code 记忆目录")
+            ui.info("/memory compat on|off")
             for scope, topic in memory.topics(agent.cwd):
                 ui.plain(f"[{scope}] {topic}")
             if agent.pending_lesson:
@@ -59,9 +65,9 @@ def cmd_memory(agent, arg):
             ui.info("/memory add project 主题 内容 · /memory show|forget 范围 主题")
             return
         if arg in ("compat on", "compat off"):
-            agent.config["external_memory"] = arg == "compat on"
-            ui.info("当前进程将读取 AGENTS.md 和 CLAUDE.md" if memory.external(agent.config)
-                    else "当前进程已关闭外部记忆，已有对话记录不变")
+            agent.config["claude_auto_memory"] = arg == "compat on"
+            ui.info("已开启 Claude Code 自动记忆，只读加载当前项目的索引与相关主题" if memory.external(agent.config)
+                    else "已关闭 Claude Code 自动记忆，项目说明和已有对话记录不变")
             return
         action, _, rest = arg.partition(" ")
         scope, _, details = rest.strip().partition(" ")
@@ -362,7 +368,7 @@ COMMANDS = {
     "/clear": (cmd_clear, "新开一个会话，旧会话保留可用 /resume 找回"),
     "/session": (cmd_session, "当前会话的 id、路径和消息数"),
     "/resume": (cmd_resume, "列出或恢复之前的会话：/resume <序号|id>"),
-    "/memory": (cmd_memory, "管理全局和项目经验 · 兼容外部记忆"),
+    "/memory": (cmd_memory, "管理全局和项目经验 · 兼容 Claude Code 自动记忆"),
     "/guide": (cmd_guide, "查看开发手册目录或 /guide verification"),
     "/system": (cmd_system, "查看当前的系统提示词"),
     "/tools": (cmd_tools, "查看或迁移工具 · /tools global|project 文件名"),

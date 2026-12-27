@@ -1,3 +1,5 @@
+import os
+import re
 import tempfile
 import unittest
 from contextlib import ExitStack
@@ -16,6 +18,11 @@ class MemoryTests(unittest.TestCase):
         self.cwd, self.other = root / "one", root / "two"
         self.cwd.mkdir()
         self.other.mkdir()
+        base = root / "claude"
+        stack.enter_context(patch.dict(os.environ, CLAUDE_CONFIG_DIR=str(base), CLAUDE_CODE_PROJECT_DIR_NAME=""))
+        key = re.sub(r"[^a-zA-Z0-9]", "-", str(self.cwd.resolve()))
+        self.auto = base / "projects" / key / "memory"
+        self.auto.mkdir(parents=True)
         stack.enter_context(patch.object(config, "HOME_DIR", root / "home"))
         stack.enter_context(patch("sevolo.agent.make_provider"))
         stack.enter_context(patch.object(cli, "GUARD", None))
@@ -25,29 +32,67 @@ class MemoryTests(unittest.TestCase):
         self.agent.interactive = True
         self.agent.load_extensions = lambda: None
 
-    def test_default_never_opens_foreign_files_and_opt_in_reads_both(self):
-        for name in ("AGENTS.md", "CLAUDE.md", "SEVOLO.md", "README.md"):
+    def test_root_guidance_fallback_independent_of_compat(self):
+        (self.cwd / ".git").mkdir()
+        self.agent.cwd = self.cwd / "src"
+        self.agent.cwd.mkdir()
+        names = ("SEVOLO.md", "CLAUDE.md", "AGENTS.md")
+        for name in (*names, "README.md"):
             (self.cwd / name).write_text("from-" + name)
-        (self.cwd.parent / "AGENTS.md").write_text("parent-data")
-        with patch.object(memory, "read", wraps=memory.read) as read:
-            prompt = self.agent.build_system()
-            self.assertEqual([c.args[0].name for c in read.call_args_list], ["SEVOLO.md"])
-        self.assertIn("from-SEVOLO.md", prompt)
-        for setting in (False, "false", "true", 1, None):
-            self.agent.config["external_memory"] = setting
-            self.assertNotIn("from-AGENTS", self.agent.build_system())
+        for name in names:
+            for setting in ("off", "on"):
+                commands.run_command(self.agent, "/memory compat " + setting)
+                system = self.agent.build_system()
+                self.assertIn("from-" + name, system)
+                self.assertEqual(system.count("from-"), 1)
+            (self.cwd / name).unlink()
+        self.assertNotIn("from-", self.agent.build_system())
+
+    def test_no_parent_search_outside_git_and_lowercase(self):
+        (self.cwd.parent / "CLAUDE.md").write_text("parent-data")
+        (self.cwd / "claude.md").write_text("local-data")
+        system = self.agent.build_system()
+        self.assertIn("local-data", system)
+        self.assertNotIn("parent-data", system)
+
+    def test_auto_memory_only_when_explicitly_enabled(self):
+        (self.cwd / "CLAUDE.md").write_text("workspace-rule")
+        (self.auto / "MEMORY.md").write_text("[Maven build](feedback_test.md)\n[CSS](other.md)")
+        (self.auto / "feedback_test.md").write_text("use JDK 21")
+        (self.auto / "other.md").write_text("irrelevant detail")
+        with patch.object(memory, "claude_directory", side_effect=AssertionError):
+            self.agent.config["external_memory"] = True
+            for value in (False, "false", "true", 1, None):
+                self.agent.config["claude_auto_memory"] = value
+                system = self.agent.build_system("Maven")
+                self.assertIn("workspace-rule", system)
+                self.assertNotIn("feedback_test", system)
         commands.run_command(self.agent, "/memory compat on")
-        prompt = self.agent.build_system()
-        for name in ("AGENTS.md", "CLAUDE.md"):
-            self.assertIn("from-" + name, prompt)
-        self.assertNotIn("from-README", prompt)
-        self.assertNotIn("parent-data", prompt)
+        system = self.agent.build_system("Maven")
+        self.assertIn("workspace-rule", system)
+        self.assertIn("use JDK 21", system)
+        self.assertNotIn("irrelevant detail", system)
+        self.assertNotIn("use JDK 21", self.agent.build_system("CSS"))
+        self.assertNotIn("feedback_test", memory.context(self.other, self.agent.config, "Maven"))
         commands.run_command(self.agent, "/memory compat off")
-        self.assertNotIn("from-CLAUDE", self.agent.build_system())
+        system = self.agent.build_system("Maven")
+        self.assertNotIn("feedback_test", system)
+        self.assertIn("workspace-rule", system)
+
+    def test_override_and_untrusted_index(self):
+        (self.other / "outside.md").write_text("private-body")
+        (self.auto / "MEMORY.md").write_text("[outside](../outside.md)\n" + "item\n" * 199 + "over-limit")
+        settings = {"claude_auto_memory": True, "claude_memory_dirs": {
+            self.other.resolve().as_posix(): str(self.auto)}}
+        context = memory.context(self.other, settings, "outside")
+        self.assertIn("item", context)
+        self.assertNotIn("over-limit", context)
+        self.assertNotIn("private-body", context)
+        self.assertNotIn("item", memory.context(self.other, {"claude_auto_memory": True}, "outside"))
 
     def test_persistent_opt_in(self):
         config.HOME_DIR.mkdir()
-        (config.HOME_DIR / "config.json").write_text('{"external_memory":true}')
+        (config.HOME_DIR / "config.json").write_text('{"claude_auto_memory":true}')
         self.assertTrue(memory.external(config.load_config()))
 
     def test_scopes_and_shadowing(self):
@@ -80,15 +125,17 @@ class MemoryTests(unittest.TestCase):
 
     def test_symlink_and_bound(self):
         target = self.other / "secret"
-        target.write_text("outside")
+        target.write_text("private-symlink-body")
         try:
             (self.cwd / "AGENTS.md").symlink_to(target)
             (self.cwd / ".sevolo").symlink_to(self.other, target_is_directory=True)
         except OSError:
             self.skipTest("symlinks not supported")
-        (self.cwd / "CLAUDE.md").write_text("a" * 4000 + "tail-marker")
-        result = memory.context(self.cwd, {"external_memory": True}, "x")
-        self.assertNotIn("outside", result)
+        (self.cwd / "CLAUDE.md").write_text("a" * 9000 + "tail-marker")
+        (self.auto / "MEMORY.md").write_text("[x](outside.md)")
+        (self.auto / "outside.md").symlink_to(target)
+        result = memory.context(self.cwd, {"claude_auto_memory": True}, "outside")
+        self.assertNotIn("private-symlink-body", result)
         self.assertNotIn("tail-marker", result)
         with self.assertRaises(ValueError):
             memory.save(self.cwd, "project", "example", "x")
