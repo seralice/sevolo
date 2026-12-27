@@ -272,7 +272,7 @@ Sevolo 将长期经验和对话历史分开。全局经验放在 `~/.sevolo/memo
 
 **新会话能记住什么？** 验收程序代替用户确认保存模型提出的项目经验，其中包含随机校验串。新进程只收到主题名 `@memory-stats` 和取回校验串的要求，模型从按需加载的经验中返回了正确结果。日常使用仍需用户确认保存。
 
-[成功运行记录](https://github.com/seralice/devagent/actions/runs/52060630019) · [实验方法与限制](eval/self_evolution/README.md)。这次成功运行共发出 11 次模型请求。实验只生成候选补丁，采用前需人工审核。
+[成功运行记录](https://github.com/seralice/sevolo/actions/runs/52060630019) · [实验方法与限制](eval/self_evolution/README.md)。这次成功运行共发出 11 次模型请求。实验只生成候选补丁，采用前需人工审核。
 
 ### 自举自救
 
