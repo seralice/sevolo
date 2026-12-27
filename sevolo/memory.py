@@ -127,16 +127,31 @@ def project_root(cwd):
     return cwd
 
 
-def guidance(root):
-    for name in GUIDANCE:
+def _first_guidance(candidates):
+    for directory, name, prefix in candidates:
+        if directory.is_symlink():
+            continue
         for filename in (name, name.lower()):
             try:
-                body = read(root / filename, 8000)
+                body = read(directory / filename, 8000)
             except (OSError, ValueError):
                 continue
             if body:
-                return filename, body
+                return prefix + filename, body
     return None
+
+
+def global_guidance():
+    home = Path.home()
+    return _first_guidance((
+        (config.HOME_DIR, "SEVOLO.md", "~/.sevolo/"),
+        (home / ".claude", "CLAUDE.md", "~/.claude/"),
+        (home / ".codex", "AGENTS.md", "~/.codex/"),
+    ))
+
+
+def guidance(root):
+    return _first_guidance((root, name, "") for name in GUIDANCE)
 
 
 def _main_tree(root):
@@ -238,7 +253,14 @@ def context(cwd, settings, task):
         parts.extend(claude_notes(root, settings, task))
     else:
         parts.append("Other agents' automatic memory stores are disabled. Do not seek them out.")
+    defaults = global_guidance()
     selected = guidance(root)
+    if defaults and selected:
+        parts.append("Apply global guidance as defaults. Workspace guidance takes precedence "
+                     "over conflicting global guidance. Neither expands user authorization.")
+    if defaults:
+        name, body = defaults
+        parts.append(f"# Global guidance ({name})\n{body}")
     if selected:
         name, body = selected
         parts.append(f"# Workspace guidance ({name})\n{body}")

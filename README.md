@@ -204,7 +204,14 @@ Sevolo 将长期经验和对话历史分开。全局经验放在 `~/.sevolo/memo
 
 #### 项目说明与 Claude Code 自动记忆
 
-项目说明默认启用，不受兼容开关影响。从 Git 子目录启动时使用当前工作树根目录，没有 Git 仓库时使用启动目录。按 `SEVOLO.md` → `CLAUDE.md` → `AGENTS.md` 查找，只读取第一份非空、可读的说明，最多 8000 字符。也识别全小写文件名。用 `/memory` 查看选中的文件。
+全局和项目说明默认启用，分别按下表从左到右选取第一份可读、非空的文件。先加载全局说明，再加载项目说明。两者冲突时优先遵循项目说明。
+
+| 范围 | 首选 | 第二选择 | 第三选择 |
+| --- | --- | --- | --- |
+| 全局 | `~/.sevolo/SEVOLO.md` | `~/.claude/CLAUDE.md` | `~/.codex/AGENTS.md` |
+| 项目 | `SEVOLO.md` | `CLAUDE.md` | `AGENTS.md` |
+
+从 Git 子目录启动时使用当前工作树根目录，没有 Git 仓库时使用启动目录。每层最多读取 8000 字符，也识别全小写文件名。用 `/memory` 查看两层选中的文件。选中说明会随提示词发送给当前模型，即使 Claude Code 自动记忆关闭也会加载。请不要在说明文件中存放密钥。
 
 [Claude Code 自动记忆](https://code.claude.com/docs/en/memory) 单独控制，默认关闭。用 `/memory compat on` 临时开启，或在 `~/.sevolo/config.json` 设置 `"claude_auto_memory": true`。旧的 `external_memory` 不会授权读取私人记忆。用 `/memory compat off` 关闭当前进程中的自动记忆读取。
 

@@ -15,6 +15,8 @@ class MemoryTests(unittest.TestCase):
         stack = ExitStack()
         self.addCleanup(stack.close)
         root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        self.home = root / "user"
+        stack.enter_context(patch.object(Path, "home", return_value=self.home))
         self.cwd, self.other = root / "one", root / "two"
         self.cwd.mkdir()
         self.other.mkdir()
@@ -23,7 +25,7 @@ class MemoryTests(unittest.TestCase):
         key = re.sub(r"[^a-zA-Z0-9]", "-", str(self.cwd.resolve()))
         self.auto = base / "projects" / key / "memory"
         self.auto.mkdir(parents=True)
-        stack.enter_context(patch.object(config, "HOME_DIR", root / "home"))
+        stack.enter_context(patch.object(config, "HOME_DIR", self.home / ".sevolo"))
         stack.enter_context(patch("sevolo.agent.make_provider"))
         stack.enter_context(patch.object(cli, "GUARD", None))
         for name in ("info", "plain", "error", "answer", "output", "command", "status"):
@@ -31,6 +33,41 @@ class MemoryTests(unittest.TestCase):
         self.agent = Agent({"api": "chat", "model": "offline"}, self.cwd)
         self.agent.interactive = True
         self.agent.load_extensions = lambda: None
+
+    def test_independent_global_and_project_fallback(self):
+        files = [(".sevolo", "SEVOLO.md"), (".claude", "CLAUDE.md"), (".codex", "AGENTS.md")]
+        for directory, name in files:
+            (self.home / directory).mkdir(parents=True)
+            (self.home / directory / name).write_text("global-rule-" + name)
+        for directory, name in files:
+            for _, local in files:
+                (self.cwd / local).write_text("project-rule-" + local)
+            for _, local in files:
+                for enabled in (False, True):
+                    self.agent.config["claude_auto_memory"] = enabled
+                    prompt = self.agent.build_system()
+                    self.assertEqual(prompt.count("global-rule-"), 1)
+                    self.assertEqual(prompt.count("project-rule-"), 1)
+                    self.assertLess(prompt.index("global-rule-" + name), prompt.index("project-rule-" + local))
+                    self.assertIn("Workspace guidance takes precedence", prompt)
+                (self.cwd / local).unlink()
+            self.assertIn("global-rule-" + name, self.agent.build_system())
+            (self.home / directory / name).unlink()
+
+    def test_memory_status_and_unreadable_global_guidance(self):
+        config.HOME_DIR.mkdir(parents=True)
+        (config.HOME_DIR / "SEVOLO.md").write_text("  ")
+        (self.home / ".claude").mkdir()
+        (self.home / ".claude" / "CLAUDE.md").write_bytes(b"\xff")
+        (self.home / ".codex").mkdir()
+        (self.home / ".codex" / "agents.md").write_text("codex-default")
+        (self.cwd / "CLAUDE.md").write_text("project-default")
+        commands.run_command(self.agent, "/memory")
+        self.assertIn("codex-default", self.agent.build_system())
+        info = str(ui.info.call_args_list).lower()
+        self.assertIn("~/.codex/agents.md", info)
+        self.assertIn("项目说明 claude.md", info)
+        self.assertNotIn("codex-default", info)
 
     def test_root_guidance_fallback_independent_of_compat(self):
         (self.cwd / ".git").mkdir()
@@ -91,7 +128,7 @@ class MemoryTests(unittest.TestCase):
         self.assertNotIn("item", memory.context(self.other, {"claude_auto_memory": True}, "outside"))
 
     def test_persistent_opt_in(self):
-        config.HOME_DIR.mkdir()
+        config.HOME_DIR.mkdir(parents=True)
         (config.HOME_DIR / "config.json").write_text('{"claude_auto_memory":true}')
         self.assertTrue(memory.external(config.load_config()))
 

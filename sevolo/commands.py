@@ -50,7 +50,9 @@ def cmd_memory(agent, arg):
         if not arg or arg == "list":
             state = "开启" if memory.external(agent.config) else "关闭"
             root = memory.project_root(agent.cwd)
+            defaults = memory.global_guidance()
             selected = memory.guidance(root)
+            ui.info(f"全局说明 {defaults[0] if defaults else '无'}")
             ui.info(f"项目说明 {selected[0] if selected else '无'} · Claude Code 自动记忆 {state}")
             if memory.external(agent.config):
                 directory = memory.claude_directory(root, agent.config)
@@ -67,7 +69,7 @@ def cmd_memory(agent, arg):
         if arg in ("compat on", "compat off"):
             agent.config["claude_auto_memory"] = arg == "compat on"
             ui.info("已开启 Claude Code 自动记忆，只读加载当前项目的索引与相关主题" if memory.external(agent.config)
-                    else "已关闭 Claude Code 自动记忆，项目说明和已有对话记录不变")
+                    else "已关闭 Claude Code 自动记忆，全局和项目说明及已有对话记录不变")
             return
         action, _, rest = arg.partition(" ")
         scope, _, details = rest.strip().partition(" ")
