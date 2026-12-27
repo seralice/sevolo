@@ -1,6 +1,6 @@
 # Live self-evolution experiment
 
-This is a historical benchmark. The [successful run](https://github.com/seralice/devagent/actions/runs/52060630019) used [292c14e](https://github.com/seralice/devagent/tree/292c14eacd3ae2cfcee03a3ff03a82448baa83c2), before the generated command was adopted. Reproduce it from that revision. The baseline deliberately rejects a checkout that already supports `/memory stats`. To benchmark a new feature, change the task and its acceptance checks together.
+This is a historical benchmark. The [successful run](https://github.com/seralice/sevolo/actions/runs/52060630019) used [292c14e](https://github.com/seralice/sevolo/tree/292c14eacd3ae2cfcee03a3ff03a82448baa83c2), before the generated command was adopted. Reproduce it from that revision. The baseline deliberately rejects a checkout that already supports `/memory stats`. To benchmark a new feature, change the task and its acceptance checks together.
 
 The GitHub job uses the sevolo-e2e environment on feat/self-check-toolbox.
 Set SEVOLO_BASE_URL (HTTPS ending in /v1), SEVOLO_API_KEY and SEVOLO_MODEL

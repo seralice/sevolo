@@ -8,7 +8,7 @@ permissions:
   contents: read
 jobs:
   experiment:
-    if: github.repository == 'seralice/devagent' && github.actor == 'seralice' && github.ref == 'refs/heads/feat/self-check-toolbox'
+    if: github.repository == 'seralice/sevolo' && github.actor == 'seralice' && github.ref == 'refs/heads/feat/self-check-toolbox'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: sevolo-e2e
