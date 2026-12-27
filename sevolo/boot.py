@@ -1,0 +1,85 @@
+"""启动器：import 之前先自检；起不来就用上一份"已验证"的快照恢复，再启动。
+
+入口指向这里而不是 cli：如果 agent.py 之类被改坏了，`from sevolo.cli import main`
+会在入口 import 阶段就抛异常，那时连"回滚"的代码都还没机会跑。boot 只依赖标准库
+（snapshot 是延迟导入的），所以只要 boot.py 自己没坏，就总有一次自救的机会。
+
+    sevolo                 正常启动（启动前自检，失败自动回滚）
+    sevolo --self-check    离线自检，追加 --live 使用真实模型
+    sevolo --rollback      列出快照
+    sevolo --rollback <id> 恢复指定快照，然后退出
+    sevolo --no-recover    自检失败时不要自动回滚（调试用）
+"""
+import sys
+
+
+
+def _log(message):
+    print(message, file=sys.stderr)
+
+
+def _check():
+    from sevolo import snapshot
+    return snapshot.self_check()
+
+
+def main():
+    args = sys.argv[1:]
+    from sevolo import snapshot
+
+    if args[:1] == ["--verify-self"]:
+        if len(args) != 1:
+            raise SystemExit("用法：python -m sevolo --verify-self")
+        ok, detail = snapshot.verify_self()
+        print(detail)
+        raise SystemExit(0 if ok else 1)
+
+    if args[:1] == ["--self-check"]:
+        if args[1:] not in ([], ["--live"]):
+            raise SystemExit("用法：sevolo --self-check [--live]")
+        live = "--live" in args
+        ok, detail = snapshot.self_check(timeout=90 if live else 30, live=live)
+        print(detail)
+        raise SystemExit(0 if ok else 1)
+
+    if "--rollback" in args:
+        index = args.index("--rollback")
+        target = args[index + 1] if len(args) > index + 1 else None
+        if not target:
+            for meta in snapshot.list_all():
+                _log(f"{meta['id']}  {meta['created']}  {meta['files']} 个文件  [{meta['tag']}]")
+            last = snapshot.last_good()
+            _log(f"上一份已验证快照：{last or '（还没有）'}")
+            return
+        snapshot.restore(target)
+        _log(f"已恢复快照 {target}，重新启动即可")
+        return
+
+    ok, detail = _check()
+    if not ok:
+        _log("[启动自检失败] 启动或 Bash 往返失败：")
+        for line in detail.splitlines()[-12:]:
+            _log("  " + line)
+        last = snapshot.last_good()
+        if last and "--no-recover" not in args:
+            try:
+                ok, detail = snapshot.recover(last)
+                if not ok:
+                    _log(detail)
+            except Exception as e:
+                _log(f"自动恢复失败：{e!r}")
+        if not ok:
+            _log("仍然无法启动。手动恢复：sevolo --rollback <id>，或在源码根目录运行 python rescue.py")
+            raise SystemExit(1)
+        _log("恢复成功。")
+
+    # 任务参数里的 --no-recover 不要传给 cli（它不是任务的一部分）
+    sys.argv = [sys.argv[0], *[a for a in args if a not in ("--no-recover",)]]
+
+    try:
+        snapshot.mark_good()  # 记下"这份源码能启动"，下次崩了回滚到这里
+    except Exception as e:
+        _log(f"[快照记录失败，不影响启动] {e!r}")
+
+    from sevolo.cli import main as cli_main
+    cli_main()

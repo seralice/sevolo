@@ -1,26 +1,42 @@
-# DevAgent
+# Sevolo
 
-只内置一个 `bash` 工具、能自举扩展的极简命令行 Coding Agent（Python）。设计参考 [Pi](https://github.com/badlogic/pi-mono)。
+**One tool. Infinite evolution.**
+
+Sevolo 是一个用 Python 编写的命令行编程助手。它只内置 `bash`，能为自己编写工具和扩展。修改自身源码后，Sevolo 会在新进程中验证启动和工具调用，失败时尝试恢复快照。设计参考 [Pi](https://github.com/badlogic/pi-mono)。
+
+**自演进案例** · [Sevolo 给自己加了 `/memory stats`](#自演进案例)。它用 Bash 修改源码、补了 3 个测试。测试程序重启 CLI 后，验证了新命令和跨会话经验召回。
 
 - **能力自举**：模型需要的新能力，自己写成脚本存进 `tools/`，之后的任务会在系统提示词里看到这些脚本，直接复用。
 - **行为自举**：需要改变自身行为时（比如禁止某类命令），模型自己写一个扩展存进 `extensions/`，挂到生命周期钩子上，下一个任务开始时自动加载。
 
-工具和扩展分两级：`~/.devagent/` 下的全局生效，当前目录 `.devagent/` 下的只对当前项目生效。系统提示词要求模型默认写全局，只有规则明显只属于当前项目时才写项目目录；`/extensions` 列出已加载的扩展和它们来自哪一级（内置 / 全局 / 项目）。
+可跨项目复用的脚本默认放在 `~/.sevolo/tools/`，依赖项目路径或私有配置的脚本放在当前目录的 `.sevolo/tools/`。临时操作无需保存。输入 `/extensions` 查看已加载的扩展。
+
+| 交互命令 | 用途 |
+| --- | --- |
+| `/tools` | 分组列出工具、路径与数量 |
+| `/tools global report.sh` | 从当前项目移到全局，迁移前请确认脚本不含私有信息 |
+| `/tools project report.sh` | 从全局移入当前项目，其他项目将不再看到它 |
+| `/memory` | 管理经验和外部记忆开关 |
+| `/memory stats` | 分别统计当前项目和全局的经验主题数 |
+| `/guide` | 列出开发手册，输入 `/guide verification` 查看验证步骤 |
+| `/check` | 用新进程对磁盘上的源码做离线自检 |
+
+迁移命令提供方向和文件名补全，支持带空格的单个文件名（直接输入，无需加引号）。不会执行脚本或覆盖已有文件。下一次提问时工具清单更新。
 
 ## 架构
 
 ```
 boot.py                 启动器：import 之前先自检，起不来就用上一份已验证快照恢复
       │
-cli.py / repl.py        命令行入口；常驻底部输入框，Agent 在后台线程运行，可随时 Ctrl+C 中断
+cli.py / repl.py        命令行入口；常驻底部输入框，Agent 在后台线程运行，可随时按 Esc 中断
       │
 agent.py                agent loop + 事件总线 + 扩展加载 + 工具分发（bash / MCP / swarm）
       │
       ├── providers.py  内部消息格式 ↔ OpenAI Chat / OpenAI Responses / Anthropic Messages
       ├── bash.py       唯一的内置工具：Git Bash / bash，可中断，超时后结束整个进程树
       ├── mcp.py        零依赖的 MCP 客户端（JSON-RPC 2.0 over Stdio）
-      ├── prompt.py     系统提示词：环境、已有工具、技能清单、扩展写法、当前目录的 AGENTS.md / CLAUDE.md
-      ├── skills.py     读取 ~/.devagent/skills 和 .devagent/skills 下的 SKILL.md（只解析 frontmatter）
+      ├── prompt.py     系统提示词：环境、已有工具、技能清单、开发手册索引、经验与根目录项目说明
+      ├── skills.py     读取 ~/.sevolo/skills 和 .sevolo/skills 下的 SKILL.md（只解析 frontmatter）
       ├── extensions/   内置扩展：危险命令确认、长输出截断、上下文压缩
       ├── plan.py       计划模式的命令白名单检查
       ├── swarm.py      Swarm 模式：派发后台子 Agent + 管理工具
@@ -62,11 +78,11 @@ def register(agent):
 
 - `permission_gate`：危险命令（`rm -rf`、`sudo`、`git push` 等）先请用户确认，拒绝则拦截
 - `output_limit`：工具输出超过 4000 字符时截断
-- `compact`：上下文超过阈值时，总结较早的消息（保留最近几条原文，切点不落在工具结果上），原文存档到 `.devagent/history/`，摘要里写明存档路径
+- `compact`：上下文超过阈值时，总结较早的消息（保留最近几条原文，切点不落在工具结果上），原文存档到 `.sevolo/history/`，摘要里写明存档路径
 
 ### Skills（技能）
 
-一个 skill 是 `<目录>/<名字>/SKILL.md`：开头是 `---` 包起来的 frontmatter，至少有 `name` 和 `description`，后面是正文。全局的放 `~/.devagent/skills/`，项目的放当前目录的 `.devagent/skills/`，同名时项目的生效。
+一个 skill 是 `<目录>/<名字>/SKILL.md`：开头是 `---` 包起来的 frontmatter，至少有 `name` 和 `description`，后面是正文。全局的放 `~/.sevolo/skills/`，项目的放当前目录的 `.sevolo/skills/`，同名时项目的生效。
 
 ```markdown
 ---
@@ -90,37 +106,54 @@ Ctrl+C 通过向工作线程注入 `KeyboardInterrupt` 实现，但线程阻塞�
 
 ## 安装与运行
 
-需要 Python 3.10+。Windows 上需要安装 Git Bash。
+需要 Python 3.10+ 和 Bash。Windows 上请安装 Git Bash。建议在独立虚拟环境中，从仓库根目录以可编辑模式安装，方便 Sevolo 修改和验证自己的源码。
 
 ```bash
-pip install -e .
-devagent                     # 交互模式
-devagent "统计当前目录下 Python 文件的总行数"   # 单次任务
+python -m pip install -e .
+sevolo --self-check         # 离线验证，无需 API 密钥
 ```
 
-配置优先级：环境变量 > `~/.devagent/config.json` > 默认值。
+### 从 DevAgent 迁移
+
+旧目录不会被自动移动或删除。首次切换时，请按需迁移：
+
+1. 将 `~/.devagent/config.json` 复制到 `~/.sevolo/config.json`。若新文件已经存在，手动合并需要的字段。将环境变量前缀 `DEVAGENT_` 改为 `SEVOLO_`。
+2. 全局数据从 `~/.devagent/` 迁往 `~/.sevolo/`，项目数据从项目中的 `.devagent/` 迁往 `.sevolo/`。按需复制工具、技能、扩展和会话，检查脚本里的旧路径、扩展的 Python 导入和 MCP 启动命令。
+3. 保留旧快照在原目录。旧包名与新包名不同，不能混用快照。首次正常启动会建立 Sevolo 的已验证快照。
+
+### 配置与启动
+
+配置优先级：环境变量 > `~/.sevolo/config.json` > 默认值。
 
 ```bash
-export DEVAGENT_API=anthropic          # chat / responses / anthropic
-export DEVAGENT_MODEL=claude-sonnet-4-5
-export DEVAGENT_BASE_URL=https://api.anthropic.com
-export DEVAGENT_API_KEY=...
-export DEVAGENT_EFFORT=high             # 可选：none / low / medium / high / xhigh / max
+export SEVOLO_API=anthropic          # chat / responses / anthropic
+export SEVOLO_MODEL=claude-sonnet-4-5
+export SEVOLO_BASE_URL=https://api.anthropic.com
+export SEVOLO_API_KEY=...
+export SEVOLO_EFFORT=high             # 可选：none / low / medium / high / xhigh / max
+
+sevolo                                  # 交互模式
+sevolo "统计当前目录下 Python 文件的总行数"   # 单次任务
+python -m sevolo                        # 也可从 Python 模块启动
 ```
 
 思考强度也可以在交互模式里用 `/effort <档位>` 随时调整，`/effort default` 恢复为不发（用模型默认值）。各协议自动映射：chat 发 `reasoning_effort`，responses 发 `reasoning.effort`，anthropic 发 `output_config.effort`（Anthropic 新模型关不掉思考，`none` 按 `low` 发）。网关或模型不认识这个参数（返回 400 / 422）时，自动去掉它重发一次并提示，之后按模型默认值继续。
 
-MCP Server 写在 `~/.devagent/config.json` 里（仓库自带一个示范 Server，提供 `calculate`、`get_system_time` 两个工具）：
+MCP Server 写在 `~/.sevolo/config.json` 里（仓库自带一个示范 Server，提供 `calculate`、`get_system_time` 两个工具）：
 
 ```json
 {
   "mcp_servers": {
-    "demo": { "command": "python", "args": ["-m", "devagent.demo_server"] }
+    "demo": { "command": "python", "args": ["-m", "sevolo.demo_server"] }
   }
 }
 ```
 
-交互模式下的命令：`/help`、`/model`、`/api`、`/effort`、`/usage`、`/clear`、`/session`、`/resume`、`/system`、`/plan`、`/swarm`、`/agents`、`/agent`、`/back`、`/send`、`/kill`、`/snapshot`、`/rollback`、`/exit`。
+交互模式下的命令：`/help`、`/memory`、`/guide`、`/check`、`/tools`、`/model`、`/api`、`/effort`、`/usage`、`/clear`、`/session`、`/resume`、`/system`、`/plan`、`/swarm`、`/agents`、`/agent`、`/back`、`/send`、`/kill`、`/snapshot`、`/rollback`、`/exit`。
+
+### 终端操作
+
+首条消息发送后欢迎页会收起。输入 `/` 查看命令，也可以用中文筛选，例如 `/工具`。用方向键选择，按 Enter 补全，再按 Enter 执行。空闲时按 Shift+Tab 在 Build 和 Plan 间切换，保留当前草稿。子任务运行中或等待确认时不能用快捷键切换。
 
 ### 计划模式
 
@@ -155,25 +188,111 @@ MCP Server 写在 `~/.devagent/config.json` 里（仓库自带一个示范 Serve
 - `/kill <名字|all>` 强制终止。Ctrl+C 只中断主任务，后台子 Agent 继续跑完再汇报
 - 无人值守（单任务 / 管道）自动用前台模式：阻塞等完，把汇报拼成看板返回
 
+### 经验记忆
+
+Sevolo 将长期经验和对话历史分开。全局经验放在 `~/.sevolo/memory/global/`，当前项目经验放在启动目录的 `.sevolo/memory/project/`，每个主题一份 UTF-8 Markdown。项目文件应保持本地，注意不要把私有经验提交进版本库。
+
+| 命令 | 用途 |
+| --- | --- |
+| `/memory` | 查看主题、待确认经验和兼容状态 |
+| `/memory stats` | 只读统计已保存的 Sevolo 主题，Plan 模式也可用。两个范围内的同名主题分别计数，不含待确认经验和外部自动记忆 |
+| `/memory add project Maven-构建 本项目使用 JDK 21` | 手动保存项目经验 |
+| `/memory show project Maven-构建` | 查看一条完整经验 |
+| `/memory forget project Maven-构建` | 删除指定主题 |
+| `/memory save project` | 确认保存本轮候选，跨项目复用时可改用 `global` |
+| `/memory compat claude on` 或 `off` | 仅切换 Claude Code 自动记忆。旧命令 `/memory compat on` 和 `/memory compat off` 仍只影响 Claude Code |
+| `/memory compat codex on` 或 `off` | 仅切换 Codex 自动记忆 |
+
+交互式 Build 任务中，模型可在回答末尾提出一条 `Memory: 主题 | 现象、原因、解决方法和验证`。仅当本轮最后一次 Bash 返回 0 且任务及守卫检查成功时，CLI 才提供待确认候选。退出码不能证明经验正确，请在保存前检查内容和作用域。候选随下一条任务或切换会话清除，回答本身仍在会话历史中。没有额外的总结请求。Plan 模式不能写入或删除经验。
+
+每轮任务开始时按输入文字匹配主题名，英文按单词、中文按相邻字对匹配。可在任务里用 `@Maven-构建` 优先指定主题。项目同名经验覆盖全局，同等匹配时项目优先。最多读取 3 条，每条限 1200 字符。保存时不覆盖同名文件。主题用中英文、数字、下划线和连字符，最长 64 个字符。请勿存入密钥、原始日志和用户隐私。
+
+#### 项目说明与外部自动记忆
+
+全局和项目说明默认启用，分别按下表从左到右选取第一份可读、非空的文件。先加载全局说明，再加载项目说明。两者冲突时优先遵循项目说明。
+
+| 范围 | 首选 | 第二选择 | 第三选择 |
+| --- | --- | --- | --- |
+| 全局 | `~/.sevolo/SEVOLO.md` | `~/.claude/CLAUDE.md` | `~/.codex/AGENTS.md` |
+| 项目 | `SEVOLO.md` | `CLAUDE.md` | `AGENTS.md` |
+
+从 Git 子目录启动时使用当前工作树根目录，没有 Git 仓库时使用启动目录。每层最多读取 8000 字符，也识别全小写文件名。用 `/memory` 查看两层选中的文件。选中说明会随提示词发送给当前模型，即使两个自动记忆开关都关闭也会加载。请不要在说明文件中存放密钥。
+
+两种自动记忆均默认关闭，独立控制。`/memory` 会分别显示状态和已启用的目录。命令只影响当前进程，长期设置请在 `~/.sevolo/config.json` 合并以下字段。示例仅启用 Codex。旧字段 `external_memory` 不启用任何自动记忆。
+
+```json
+{
+  "claude_auto_memory": false,
+  "codex_auto_memory": true,
+  "codex_memory_version": "auto"
+}
+```
+
+**[Codex 自动记忆](https://developers.openai.com/codex/memories/)**
+
+- 使用 `CODEX_HOME`，默认 `~/.codex`。`auto` 先查 `memories/`，没有可用的非空索引或摘要时再查 `memories_v2/`。两套目录并存时只选一套，可设为 `v1` 或 `v2` 指定。Sevolo 不解析 Codex 的配置文件。
+- 只读加载 `memory_summary.md` 的 User preferences 段（最多 1200 字符）。项目经验按当前任务关键词检索 `MEMORY.md` 的 Task Group 或摘要中引用的 `rollout_summaries/*.md`。要求记录中的绝对 `cwd` 能归入当前工作树。缺少路径、混合项目、无法识别的格式会跳过。每轮最多 3 条项目经验，每条最多 1200 字符。
+- 只检查摘要前 32000 字符、登记表前 512000 字符和最多 12 份匹配的摘要文件。不导入整个用户画像，不读取原始会话、`raw_memories.md` 或数据库，不写回 Codex。
+
+**[Claude Code 自动记忆](https://code.claude.com/docs/en/memory)**
+
+- 开启后，Sevolo 尝试只读访问当前仓库对应的 `~/.claude/projects/<项目目录名>/memory/`。支持 `CLAUDE_CONFIG_DIR`，也支持与它一起设置的 `CLAUDE_CODE_PROJECT_DIR_NAME`。不会遍历其他项目或导入会话记录。
+- 每次读取 `MEMORY.md` 的前 200 行，最多 6000 字符。按任务关键词匹配索引描述和文件名，最多再读取同目录 3 篇主题，每篇最多 1200 字符。不跟随文件链接或索引中的跨目录路径，不写回 Claude Code。
+- 路径推算可能不适用于长路径或自定义存储位置。若 `/memory` 显示的目录不对，请在 Sevolo 用户配置里为主工作树指定实际路径，例如 `"claude_memory_dirs": {"/home/me/repo": "/home/me/custom-memory"}`。Windows 路径键使用正斜杠。不会采用仓库内的 Claude 设置重定向读取位置。
+
+两种自动记忆开启后，选中的偏好、索引或经验会作为上下文发送给当前模型。关闭后从下一轮停止注入，既有对话和已运行的任务不受影响。需要干净上下文时可使用 `/clear`。此开关只控制自动加载，不限制用户主动要求的文件访问或其他扩展。
+
+### 开发手册与自我修改
+
+核心提示词和内置开发手册使用英文，默认用用户的语言回复。`/system` 展示基础提示词和当前运行环境。它区分当前工作目录、实际导入的 Sevolo 包、解释器和任务快照状态。分支使用交互界面最近一次观测的结果，写入前仍需核对目标仓库。
+
+每次请求只在基础提示词中列出手册索引和读取命令。模型按需通过 Bash 读取单篇，用户也可用 `/guide` 在本地查看。手册随 wheel 发布。
+
+| 命令 | 内容 |
+| --- | --- |
+| `/guide architecture` | 源码地图与模块边界 |
+| `/guide self-development` | 确认修改目标、保留已有改动、建立验证基线 |
+| `/guide tool-development` | 选择工具、技能或扩展，判断项目和全局作用域 |
+| `/guide verification` | 验证分级、失败处理和独立恢复 |
+
+修改受信任的源码仓库时，先用当前解释器在目标根目录运行 `python -m sevolo --self-check`，再复现问题、修改并执行针对性测试。完成后运行 `python -m sevolo --verify-self`。它将包、测试及必要的项目文件复制到临时目录，执行离线自检和 unittest 回归。需要源码仓库且会以当前用户权限执行测试。单独执行验证命令不会覆盖源文件或更新已验证快照。模型按提示选择手册和测试，运行时不会强制每轮跑全套测试。手动回归失败本身不会触发自动回滚。
+
+### 自演进案例
+
+想知道当前项目积累了多少条经验，以前需要在 `/memory` 的列表里逐条数。现在直接输入：
+
+```text
+❯ /memory stats
+  项目 2 · 全局 1
+```
+
+这条命令由 Sevolo 在一次真实模型实验中实现。我们指定了命令、输出格式和验收条件，Sevolo 在隔离副本里用 Bash 修改 [命令处理逻辑](sevolo/commands.py)，编写并运行 [3 个测试](tests/test_memory_stats.py)，覆盖空列表、分范围计数和 Plan 模式。
+
+验收程序独立运行全套回归，再启动新的 CLI 进程，分别检查空目录、仅有一条项目经验以及上例中的混合数据。把生成的补丁应用到另一份干净副本后，61 项测试全部通过。
+
+**新会话能记住什么？** 验收程序代替用户确认保存模型提出的项目经验，其中包含随机校验串。新进程只收到主题名 `@memory-stats` 和取回校验串的要求，模型从按需加载的经验中返回了正确结果。日常使用仍需用户确认保存。
+
+[成功运行记录](https://github.com/seralice/devagent/actions/runs/52060630019) · [实验方法与限制](eval/self_evolution/README.md)。这次成功运行共发出 11 次模型请求。实验只生成候选补丁，采用前需人工审核。
+
 ### 自举自救
 
-改自己最容易出的事故是"改完起不来，下次启动直接崩"。三层防护：
+启动时、任务修改了包内 Python 源码或内置手册后，自动检查语法、手册可读性与离线调用链。新进程使用临时用户目录、无缓存源码副本和单任务 CLI 入口，通过 OpenAI Chat 适配器发起两轮请求。SDK 网络调用由本地模拟响应替代。第一轮请求 Bash 读取临时文件中的随机串，第二轮核对工具调用 ID、退出码、回填内容和最终回答。自动检查不消耗模型额度。
 
-1. **任务前快照**：每个任务开始前把 `devagent/` 包复制到 `~/.devagent/snapshots/<时间>-task`，最多留 20 份
-2. **任务后自检**：在独立子进程里 import 一遍所有模块（测的是改完的文件，不是当前进程里的缓存）；失败且源码确实
-   变过，自动回滚到任务开始前的状态，并把错误输出给用户
-3. **启动自检**：`devagent` 的入口是 `boot.py` 而不是 `cli.py`，它在 import 之前先自检；起不来就用
-   `~/.devagent/snapshots/last_good` 恢复再启动
-
-因为 Python 的模块在启动时就加载完了，**改坏不会影响当前会话**，所以 `/rollback` 在会话里就能把文件救回来，
-重启即可。快照只覆盖 devagent 包本身；git 仍然是最外层的兜底。
+任务后检查失败，先试跑任务前快照。启动失败则试跑上一次已验证快照。旧版本也失败时保留当前文件，避免因缺少 Bash 或依赖而误回滚。恢复后再运行一次检查。最近一次通过验证的快照会在清理时保留。启动恢复前另外备份当前源码。
 
 ```bash
-devagent --rollback          # 列出快照
-devagent --rollback <id>     # 恢复指定快照
-devagent --self-check        # 只自检
-devagent --no-recover        # 自检失败时不要自动回滚（调试用）
+sevolo --self-check         # 只检查，成功返回 0，失败返回非零
+sevolo --self-check --live  # 使用配置的模型，可能计费，失败不会触发回滚
+sevolo --rollback           # 查看快照
+sevolo --rollback <id>      # 手动恢复
+sevolo --no-recover         # 禁止启动时自动恢复
+python rescue.py              # 在源码根目录执行，适用于启动入口损坏
+python -m unittest discover -s tests -v
 ```
+
+在线验证只允许一次固定的 `cat probe.txt` 调用，使用临时目录，不加载用户工具、MCP、项目指令或第三方扩展。检查覆盖单任务模式，未覆盖交互式流式输出。自动检查仅验证 Chat 协议，其他协议可用在线模式验证。临时目录不提供操作系统沙箱。
+
+救援脚本依赖本安装目录在此版本正常启动后留下的已验证快照。恢复覆盖 `sevolo/` 包内的 Python 源码和 `sevolo/knowledge/*.md`，可能移除快照之后新增的同类文件。旧版纯 Python 快照不改动手册。它无法修复解释器、依赖、用户配置或损坏的快照。恢复后重启进程使用新源码。
 
 ### 流式输出与思考折叠
 
@@ -192,14 +311,53 @@ devagent --no-recover        # 自检失败时不要自动回滚（调试用）
 
 部分网关会把整段回答放在一个 chunk 里返回，这种网关下看不到逐字效果，但解析和拼接走的是同一套代码。
 
-### 粘贴图片
+### 输入、粘贴和排队
 
-输入框里按 **Alt+V** 把剪贴板里的图片粘进来：存成临时 PNG，插入 `[image: 路径]`，发送时读成图片块，三种协议
-各自翻译。Windows 用 Pillow（`pip install pillow`），没装就用 PowerShell；Linux 用 `wl-paste` 或 `xclip`。
+| 操作 | 效果 |
+| --- | --- |
+| Enter | 空闲时发送。忙时追加指令（Steer），本批工具全部返回后交给模型。若模型已结束本轮，追加指令先于排队任务执行 |
+| Alt+Enter 或 Ctrl+Q | 忙时排队（Queue），当前任务成功结束后按提交顺序逐条运行 |
+| Alt+↑ 或 Alt+Q | 取回最近一条尚未发送的消息。当前输入会暂存为草稿 |
+| Ctrl+C | 确认请求优先拒绝。有输入时清空，空框按 ↑ 可恢复最近 10 条草稿。空框忙时中断主任务，空闲时两秒内连按两次退出 |
+| Esc | 先拒绝确认、关闭补全菜单或收起工具详情，否则中断主任务 |
+| Ctrl+V 或 Alt+V | 先尝试读取剪贴板图片，再尝试文字。终端接管 Ctrl+V 时可用 Alt+V |
+| ← / →、Backspace / Delete、Ctrl+Z | 整块跨过、删除或撤销编辑。空框按 ↑ 也能回看本次会话发过的附件 |
+| Shift+Tab | 空闲时切换 Plan / Build |
+
+任务出错、中断或源码自检失败时，剩余消息暂停。用 Alt+↑ 逐条取回，清空队列后可重新发送。
+队列和草稿只在当前进程保存。忙时斜杠命令留在输入框，不会排队执行。
+
+支持 bracketed paste 的终端一次粘贴超过 10 行或 1000 个字符时会显示摘要，如 `[Paste #1 · 35 行]`。
+发送时展开原文。粘贴或拖入单个本地图片路径会显示 `[Image #2]`，逐字输入路径时第一次回车先确认附件。
+图片按插入位置与文字一起发送。交互输入中的 `[image: 路径]` 作为普通文字，单任务和管道模式保留旧语法。
+含附件的输入不写入命令历史文件，发送后完整内容仍会存入会话记录。
+
+滚轮、框选复制和右键粘贴由终端管理。Windows Terminal 可在设置中启用 `"copyOnSelect": true`。
+右键通常只传文本，贴截图请用 Alt+V。Windows 可用 Pillow 或 PowerShell，macOS 取图需安装 Pillow，
+Linux 取图使用 wl-paste 或 xclip。SSH 会话读取远端剪贴板，无法访问本机截图时可传入远端图片路径。
+
+### 输入区与状态栏
+
+左侧色带贯穿输入框和模式行，等待确认时变为橙色。底部显示当前工作目录名和 Git 分支。
+上下文用量取自最近一次请求的输入与输出 token 总数。若知道模型窗口大小，可以在
+`~/.sevolo/config.json` 中加入 `"context_windows": {"my-model": 128000}`，
+把 `my-model` 换成实际模型名。匹配时显示占比，未配置时仅显示用量。
+`SEVOLO_MAX_CONTEXT` 仍只控制自动压缩阈值。
+
+### 查看工具调用
+
+交互模式下，每次调用都有编号。滚动区保留命令摘要、耗时和结果，成功时预览前两行，失败时显示退出码和最后三行。主任务和子 Agent 共用编号，按开始顺序排列。
+
+- 按 **F2** 或 **Alt+T** 打开最近一次调用，再按一次收起。运行中也可以查看参数。
+- 用 **F3 / F4** 切换上一条或下一条，用 **PgUp / PgDn** 翻页。新调用不会抢走当前阅读位置。
+- **Esc** 可以收起详情，输入框草稿会保留。**Ctrl+O** 仍用于查看思考内容。
+
+详情保留最近 50 次调用的参数和工具结果，只存在当前会话内存中。新建或切换会话时清空。
+详情显示的是扩展处理后交给模型的内容，无法还原已被输出限制扩展截断的部分。
 
 ### 会话持久化
 
-对话不再只存在内存里。每次启动开一个新会话，目录在 `~/.devagent/sessions/<id>/`：
+对话不再只存在内存里。每次启动开一个新会话，目录在 `~/.sevolo/sessions/<id>/`：
 
 ```
 <id>/meta.json      创建 / 更新时间、目录、协议、模型、标题、条数、用量

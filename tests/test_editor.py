@@ -1,0 +1,227 @@
+import asyncio
+import base64
+import tempfile
+import threading
+import unittest
+from contextlib import AsyncExitStack
+from pathlib import Path
+from unittest.mock import patch
+
+from prompt_toolkit.application import create_app_session
+from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.output import DummyOutput
+
+from sevolo import cli, ui
+from sevolo.agent import Agent
+from sevolo.editor import Editor, EditorHistory
+from sevolo.repl import Repl
+
+
+class EditorTests(unittest.TestCase):
+    def test_thresholds_and_literal_labels(self):
+        editor = Editor(Path.cwd())
+        for text in ["a" * 1000, "a\n" * 9 + "a", "[Image #1]"]:
+            self.assertEqual(editor.paste(text), text)
+        for text, size in [("中" * 1001, "1001 字符"), ("a\r\n" * 10 + "b", "11 行")]:
+            key = editor.paste(text)
+            self.assertEqual(len(key), 1)
+            msg = editor.message("前" + key + "后")
+            self.assertIn(size, msg.preview)
+            self.assertEqual(msg.content, "前" + text.replace("\r\n", "\n") + "后")
+            self.assertEqual(editor.message(msg.preview).content, msg.preview)
+
+    def test_image_snapshot_and_history(self):
+        with tempfile.TemporaryDirectory() as root:
+            editor = Editor(Path(root))
+            path = Path(root) / "截 图.png"
+            path.write_bytes(b"snapshot")
+            keys = [editor.paste(s) for s in [path.as_uri(), '"截 图.png"', r"截\ 图.png"]]
+            path.unlink()
+            raw = "a" + keys[0] + editor.paste("b" * 1100) + keys[1] + keys[2] + "c"
+            msg = editor.message(raw)
+            self.assertEqual([x["type"] for x in msg.content], ["text", "image", "text", "image", "image", "text"])
+            self.assertEqual(base64.b64decode(msg.content[1]["data"]), b"snapshot")
+            self.assertEqual(msg.content[2]["text"], "b" * 1100)
+            history = EditorHistory(str(Path(root) / "history"), editor)
+            history.append_string("plain")
+            history.append_string(raw)
+            self.assertEqual(history.get_strings(), ["plain", raw])
+            self.assertEqual(list(history.load_history_strings()), ["plain"])
+
+
+class InputTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        # Python 3.10 runs synchronous cleanup outside the prompt_toolkit session context.
+        stack = AsyncExitStack()
+        self.addAsyncCleanup(stack.aclose)
+        root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        stack.enter_context(patch("sevolo.repl.HOME_DIR", root))
+        stack.enter_context(patch("sevolo.agent.make_provider"))
+        stack.enter_context(patch.object(cli, "GUARD", None))
+        for attr in ("user", "info", "command", "output", "status", "error", "answer", "confirm", "thinking"):
+            stack.enter_context(patch.object(ui, attr))
+        self.pipe = stack.enter_context(create_pipe_input())
+        stack.enter_context(create_app_session(input=self.pipe, output=DummyOutput()))
+        self.agent = Agent({"api": "chat", "model": "offline"}, root)
+        self.agent.interactive = True
+        self.agent.build_system = lambda task=None: ""
+        self.agent.load_extensions = lambda: None
+        self.repl = Repl(self.agent, cli.run_one)
+        self.task = asyncio.create_task(self.repl.app.run_async())
+        self.release = threading.Event()
+        await self.until(lambda: self.repl.app.is_running)
+
+    async def asyncTearDown(self):
+        self.release.set()
+        if self.repl.worker:
+            self.repl.worker.join(2)
+        if self.repl.app.is_running:
+            self.repl.app.exit()
+        await self.task
+
+    async def until(self, check):
+        for _ in range(200):
+            if check():
+                return
+            await asyncio.sleep(.01)
+        self.fail("input or worker timed out")
+
+    async def send(self, keys, expected):
+        self.pipe.send_text(keys)
+        await self.until(lambda: self.repl.buffer.text == expected)
+
+    async def test_atomic_edit_and_restore(self):
+        text = "日志\n" * 20
+        self.pipe.send_text("a\x1b[200~" + text + "\x1b[201~b")
+        await self.until(lambda: self.repl.buffer.text.endswith("b"))
+        raw = self.repl.buffer.text
+        self.assertEqual(len(raw), 3)
+        await self.send("\x1b[D\x7f", "ab")
+        await self.send("\x1a", raw)
+        await self.send("\x1b[D\x1b[3~", "ab")
+        await self.send("\x1a", raw)
+        await self.send("\x03", "")
+        await self.send("\x1b[A", raw)
+        self.assertEqual(self.repl.editor.message(raw).content, "a" + text + "b")
+
+    async def test_image_and_text_shortcuts(self):
+        path = self.agent.cwd / "shot.png"
+        path.write_bytes(b"image")
+        with patch("sevolo.clipboard.image_from_clipboard", side_effect=[str(path), None]), \
+             patch("sevolo.clipboard.text_from_clipboard", return_value="caption"):
+            self.pipe.send_text("\x16\x1bv")
+            await self.until(lambda: self.repl.buffer.text.endswith("caption"))
+        msg = self.repl.editor.message(self.repl.buffer.text)
+        self.assertEqual(msg.preview, "[Image #1]caption")
+        self.assertEqual(msg.content[0]["type"], "image")
+
+    async def test_steer_after_batch_then_queue(self):
+        requests = []
+        def model(system):
+            requests.append(self.agent.messages.copy())
+            calls = []
+            if len(requests) == 1:
+                self.release.wait(5)
+                calls = [dict(id=str(i), name="bash", args=dict(command="echo")) for i in range(2)]
+            return dict(role="assistant", text="done", tool_calls=calls)
+
+        self.agent.call_model = model
+        self.agent.dispatch = lambda call: call["id"]
+        self.pipe.send_text("start\r")
+        await self.until(lambda: len(requests) == 1)
+        self.pipe.send_text("later\x1b\rnow\rlast\x11draft\x03")
+        await self.until(lambda: len(self.repl.pending) == 3 and self.repl.drafts)
+        self.assertFalse(self.repl.interrupted)
+        await self.send("\x1bq", "last")
+        await self.send("\x1b\r", "")
+        self.release.set()
+        await self.until(lambda: not self.repl.busy())
+        self.assertEqual([x["role"] for x in requests[1]], ["user", "assistant", "tool", "tool", "user"])
+        self.assertEqual([r[-1]["content"] for r in requests], ["start", "now", "later", "last"])
+
+    async def test_failure_pauses_and_recall_keeps_draft(self):
+        self.repl.run_one = lambda agent, msg: self.release.wait(5) and False
+        self.pipe.send_text("start\rnext\x1b\r")
+        await self.until(lambda: self.repl.pending)
+        self.release.set()
+        await self.until(lambda: self.repl.paused)
+        await self.send("draft\x1b\x1b[A", "next")
+        self.assertEqual(self.repl.drafts[-1], "draft")
+        self.assertFalse(self.repl.paused)
+
+    async def test_paste_history_delivers_literal_content(self):
+        (self.agent.cwd / "test.png").write_bytes(b"private")
+        text = "log\n" * 15 + "[image: test.png]"
+        self.agent.call_model = lambda system: dict(role="assistant", text="done", tool_calls=[])
+        self.pipe.send_text("\x1b[200~" + text + "\x1b[201~\r")
+        await self.until(lambda: self.agent.messages and not self.repl.busy())
+        self.assertEqual(self.agent.messages[0]["content"], text)
+        self.pipe.send_text("\x1b[A")
+        await self.until(lambda: self.repl.buffer.text)
+        self.assertEqual(self.repl.editor.message(self.repl.buffer.text).content, text)
+
+    async def test_ctrl_c_rejects_then_clears_then_interrupts(self):
+        done, box = threading.Event(), {}
+        self.repl.pending_ask = (done, box)
+        await self.send("draft", "draft")
+        self.pipe.send_text("\x03")
+        await self.until(done.is_set)
+        self.assertFalse(box["answer"])
+        self.assertEqual(self.repl.buffer.text, "draft")
+        self.repl.worker_done = threading.Event()
+        with patch.object(self.repl, "interrupt") as interrupt:
+            await self.send("\x03", "")
+            interrupt.assert_not_called()
+            self.pipe.send_text("\x03")
+            await self.until(lambda: interrupt.called)
+            interrupt.assert_called_once()
+
+    async def test_tool_panel_keys_preserve_draft(self):
+        view = self.repl.tools
+        with patch.object(ui.console, "print"):
+            first = view.begin("bash", {}, "", "echo hello")
+            view.end(first, "exit=0\nhello")
+            second = view.begin("bash", {}, "", "seq 50")
+            view.end(second, "exit=1\n" + "\n".join(map(str, range(50))))
+        self.pipe.send_text("draft\x1bOQ")
+        await self.until(lambda: view.selected == second.number)
+        self.assertIn("exit=1", self.repl.tool_details()[0][1])
+        self.pipe.send_text("\x1b[6~")
+        await self.until(lambda: view.offset > 0)
+        self.pipe.send_text("\x1b[5~")
+        await self.until(lambda: view.offset == 0)
+        self.pipe.send_text("\x1bOR")
+        await self.until(lambda: view.selected == first.number)
+        self.pipe.send_text("\x1bOS")
+        await self.until(lambda: view.selected == second.number)
+        self.pipe.send_text("\x1bt")
+        await self.until(lambda: view.selected is None)
+        self.assertEqual(self.repl.buffer.text, "draft")
+
+    async def test_continuous_input_rail(self):
+        self.repl.show_welcome = False
+        await self.send("\x1b[200~第一行\n第二行\n第三行\x1b[201~", "第一行\n第二行\n第三行")
+        for asking in (False, True):
+            self.repl.pending_ask = (threading.Event(), {}) if asking else None
+            renderer = self.repl.app.renderer
+            previous = renderer.last_rendered_screen
+            self.repl.app.invalidate()
+            await self.until(lambda: renderer.last_rendered_screen is not previous)
+            screen = renderer.last_rendered_screen
+            rail = [y for y in range(screen.height) if "class:rail" in screen.data_buffer[y][0].style]
+            self.assertEqual(len(rail), 6)
+            self.assertEqual(rail, list(range(rail[0], rail[-1] + 1)))
+            for y in rail:
+                self.assertEqual("class:rail.ask" in screen.data_buffer[y][0].style, asking)
+            self.assertEqual(screen.data_buffer[rail[1]][2].char, "❯")
+            self.assertIn("class:box", screen.data_buffer[rail[2]][2].style)
+
+    async def test_status_width(self):
+        from prompt_toolkit.data_structures import Size
+        from prompt_toolkit.formatted_text import fragment_list_width
+
+        self.repl.branch = "feat/" + "长分支" * 20
+        self.agent.cwd = self.agent.cwd / ("超长目录" * 20)
+        for width in (28, 40, 46, 56, 74, 80, 110):
+            with patch.object(self.repl.app.output, "get_size", return_value=Size(22, width)):
+                self.assertLessEqual(fragment_list_width(self.repl.status_text()), width)

@@ -1,0 +1,671 @@
+"""主输入区和首屏由 prompt_toolkit 重绘，历史消息保留在终端滚动区。
+- 用 prompt_toolkit 的 Application，但不开全屏：打印过的内容留在终端自己的滚动区，鼠标滚轮、选中复制照常可用。
+- Agent 在后台线程里跑，主线程一直负责输入框，所以模型思考时也能看计时、中断、提前打下一句。
+- 后台线程的打印经过 patch_stdout 转发，出现在输入框上方，不会把输入框冲乱。
+"""
+import ctypes
+import subprocess
+import threading
+import time
+from collections import deque
+from contextlib import contextmanager
+from functools import lru_cache
+
+from prompt_toolkit.application import Application
+from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
+from prompt_toolkit.buffer import Buffer
+from prompt_toolkit.completion import Completer, Completion
+from prompt_toolkit.filters import Condition
+from prompt_toolkit.formatted_text import ANSI, fragment_list_width
+from prompt_toolkit.keys import Keys
+from prompt_toolkit.key_binding import KeyBindings, merge_key_bindings
+from prompt_toolkit.key_binding.defaults import load_key_bindings
+from prompt_toolkit.layout import ConditionalContainer, HSplit, Layout, VSplit, Window
+from prompt_toolkit.layout.controls import BufferControl, FormattedTextControl
+from prompt_toolkit.layout.dimension import Dimension
+from prompt_toolkit.layout.menus import CompletionsMenu
+from prompt_toolkit.layout.processors import AfterInput, AppendAutoSuggestion, ConditionalProcessor
+from prompt_toolkit.patch_stdout import patch_stdout
+from prompt_toolkit.styles import Style
+from rich.text import Text
+
+from sevolo import clipboard, ui
+from sevolo.commands import COMMANDS, run_command
+from sevolo.config import HOME_DIR
+from sevolo.tool_view import ToolView
+from sevolo.editor import Editor, EditorHistory, image_path
+
+SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+EXIT_WINDOW = 2.0  # 两次 Ctrl+C 间隔在这个秒数内才退出，防止误触
+
+STYLE = Style.from_dict({
+    "attachment": f"bg:{ui.BG_PANEL} {ui.CYAN} bold",
+    "box": f"bg:{ui.BG_ELEMENT} {ui.TEXT}",
+    "rail": f"bg:{ui.PRIMARY}",
+    "rail.ask": f"bg:{ui.ORANGE}",
+    "details": f"bg:{ui.BG_TOOL} {ui.TEXT}",
+    "bar": f"bg:{ui.BG_ELEMENT} {ui.PRIMARY}",
+    "bar.ask": f"bg:{ui.BG_ELEMENT} {ui.ORANGE}",
+    "meta": f"bg:{ui.BG_ELEMENT} {ui.MUTED}",
+    "meta.mode": f"bg:{ui.BG_ELEMENT} {ui.PRIMARY} bold",
+    "placeholder": f"bg:{ui.BG_ELEMENT} {ui.MUTED}",
+    "auto-suggestion": ui.BORDER,
+    "status": ui.MUTED,
+    "status.key": f"{ui.TEXT} bold",
+    "status.busy": ui.PRIMARY,
+    "status.warn": f"{ui.ORANGE} bold",
+    "panel": ui.MUTED,
+    "panel.name": f"{ui.CYAN} bold",
+    "panel.label": ui.BORDER,
+    "focus.bar": f"bg:{ui.BG_ELEMENT} {ui.CYAN} bold",
+    "completion-menu": f"bg:{ui.BG_PANEL} {ui.TEXT}",
+    "completion-menu.completion.current": f"bg:{ui.BG_ELEMENT} {ui.PRIMARY} bold",
+    "completion-menu.meta.completion": f"bg:{ui.BG_PANEL} {ui.MUTED}",
+    "completion-menu.meta.completion.current": f"bg:{ui.BG_ELEMENT} {ui.TEXT}",
+    "scrollbar.background": f"bg:{ui.BG_PANEL}",
+    "scrollbar.button": f"bg:{ui.BORDER}",
+})
+
+
+@lru_cache(maxsize=4)
+def welcome_text(width, height):
+    return ANSI(ui.to_ansi(ui.welcome(width, height), width).rstrip("\n") + "\n")
+
+
+def git_branch(cwd):
+    """在观察线程中刷新。工作树、子目录和 detached HEAD 交给 Git 处理。"""
+    try:
+        result = subprocess.run(["git", "symbolic-ref", "--quiet", "--short", "HEAD"], cwd=cwd,
+                                capture_output=True, timeout=1, encoding="utf-8", errors="replace")
+        if result.returncode == 0:
+            return result.stdout.strip()
+        if result.returncode == 1:
+            return "detached"
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return ""
+
+
+def context_label(agent):
+    tokens = agent.context_tokens
+    limits = agent.config.get("context_windows")
+    limit = limits.get(agent.config["model"]) if isinstance(limits, dict) else None
+    label = f"上下文 {ui.k(tokens)}"
+    if type(limit) is int and limit > 0:
+        return f"{label} / {ui.k(limit)}  {tokens / limit:.0%}"
+    return label
+
+
+def joined(left, right, width):
+    """按显示列分配两侧空间，优先保留左侧操作提示。"""
+    gap = width - fragment_list_width(left) - fragment_list_width(right)
+    if gap >= 1:
+        return left + [("", " " * gap)] + right
+    return left
+
+
+class CommandCompleter(Completer):
+    def __init__(self, cwd):
+        self.cwd = cwd
+
+    def get_completions(self, document, complete_event):
+        text = document.text_before_cursor
+        if text.startswith("/tools "):
+            from sevolo.toolbox import directories, scripts
+            target, space, prefix = text[7:].partition(" ")
+            if not space:
+                for scope in ("global", "project"):
+                    if scope.startswith(target):
+                        yield Completion(scope + " ", start_position=-len(target))
+            elif target in ("global", "project"):
+                source = "project" if target == "global" else "global"
+                for path in scripts(directories(self.cwd)[source]):
+                    if path.name.startswith(prefix):
+                        yield Completion(path.name, start_position=-len(prefix), display_meta=f"{source} → {target}")
+        elif text.startswith("/") and " " not in text:
+            for name, (_, desc) in COMMANDS.items():
+                if name.startswith(text) or (not text.isascii() and text[1:] in desc):
+                    yield Completion(name, start_position=-len(text), display_meta=desc)
+
+
+class Repl:
+    def __init__(self, agent, run_one):
+        self.agent, self.run_one = agent, run_one
+        self.show_welcome = True
+        self.branch = ""
+        self.worker = None          # 正在跑任务的后台线程
+        self.worker_done = None     # 上面那个线程结束时置位。判断忙不忙看它，不看 is_alive（原因见 start_task）
+        self.busy_since = None      # 不为 None 时，状态行显示转圈和计时
+        self.pending_ask = None     # 扩展在等用户回答 y/N 时：(Event, 存答案的 dict)
+        self.last_ctrl_c = 0.0      # 上一次在空闲时按 Ctrl+C 的时间，用来判断"连按两次退出"
+        self.focus = None           # 不为 None 时，输入的文字发给这个后台子 Agent（/agent <名字> 进入）
+        self.wake_rounds = 0        # 自动续轮次数，防止子 Agent 反复汇报把终端刷爆
+        self.waking = False         # 观察线程正在唤醒主 Agent，防止同一份汇报唤醒两次
+        self.start_lock = threading.Lock()  # 观察线程和用户可能同时发起新任务，串行化
+        self.tools = agent.tool_view = ToolView()
+        self.editor = Editor(agent.cwd)
+        self.drafts = deque(maxlen=10)
+        self.pending = []  # 按提交时间保存 (steer / queue, Message)，与 worker 的切换共用锁
+        self.paused = False
+        self.interrupted = False
+        agent.take_steering = self.take_steering
+        agent.repl = self           # 斜杠命令（/agents、/agent）要读焦点状态
+        self.stream = agent.stream_sink  # ui.Stream：正在生成的回答显示在输入框上方
+
+        # 历史文件写不进去时 append_to_history 会抛异常，输入框就不会清空；不依赖入口是否建过目录
+        HOME_DIR.mkdir(parents=True, exist_ok=True)
+        self.buffer = Buffer(multiline=True, history=EditorHistory(str(HOME_DIR / "history"), self.editor),
+                             completer=CommandCompleter(agent.cwd), complete_while_typing=True,
+                             auto_suggest=AutoSuggestFromHistory(), accept_handler=self.on_accept)
+        self.app = Application(layout=self.build_layout(), key_bindings=merge_key_bindings([load_key_bindings(), self.keys()]),
+                               style=STYLE, full_screen=False, mouse_support=False, refresh_interval=0.15, erase_when_done=True)
+
+        self.app.timeoutlen = 0.25  # 区分单独 Esc 和 Alt 组合键
+
+        # 交互模式下，转圈和确认都改走输入框；rich 的 Live 和 input() 会和输入框抢终端
+        ui.thinking = self.thinking
+        ui.confirm = self.ask
+
+    def busy(self):
+        return self.worker_done is not None and not self.worker_done.is_set()
+
+    # ---------- 布局 ----------
+
+    def build_layout(self):
+        # 没输入内容时，在光标后面显示灰色提示（和 PromptSession 的 placeholder 一样的做法）
+        placeholder = ConditionalProcessor(AfterInput(lambda: self.placeholder_text(), style="class:placeholder"),
+                                           filter=Condition(lambda: not self.buffer.text))
+        input_row = Window(BufferControl(self.buffer, input_processors=[placeholder, AppendAutoSuggestion(), self.editor]),
+                           height=Dimension(min=1, max=10), wrap_lines=True, dont_extend_height=True, style="class:box")
+        # 单个窗口铺满整个输入区的背景色，不依赖字体行高或拼接线条字符。
+        rail = Window(width=1, style=lambda: "class:rail.ask" if self.pending_ask else "class:rail")
+        prompt = FormattedTextControl(lambda: [
+            ("class:bar.ask" if self.pending_ask else "class:bar", " ❯ ")])
+        box = VSplit([rail, HSplit([
+            Window(height=1),
+            VSplit([Window(prompt, width=3), input_row]),
+            Window(height=1),
+            Window(FormattedTextControl(self.meta_text), height=1, wrap_lines=False),
+        ], style="class:box")])
+        # 补全菜单排在输入框上方（而不是浮在光标下面），不会挡住状态行
+        menu = ConditionalContainer(CompletionsMenu(max_height=8), filter=Condition(lambda: self.buffer.complete_state is not None))
+        panel = ConditionalContainer(Window(FormattedTextControl(self.panel_text), height=Dimension(min=1, max=4)),
+                                     filter=Condition(self.has_agents))
+        status = Window(FormattedTextControl(self.status_text), height=1, wrap_lines=False)
+        # 正在生成的回答（见 ui.Stream）：生成完才打印到滚动区，生成中显示在这里
+        live = ConditionalContainer(Window(FormattedTextControl(self.live_text), dont_extend_height=True),
+                                    filter=Condition(lambda: self.stream is not None and self.stream.active))
+        home = ConditionalContainer(
+            Window(FormattedTextControl(self.home_text), dont_extend_height=True, wrap_lines=False),
+            filter=Condition(lambda: self.show_welcome and not self.buffer.complete_state
+                             and self.app.output.get_size().rows >= 10))
+        queued = ConditionalContainer(
+            Window(FormattedTextControl(self.pending_text), height=Dimension(min=1, max=4),
+                   dont_extend_height=True, wrap_lines=False),
+            filter=Condition(lambda: bool(self.pending)))
+        details = ConditionalContainer(
+            Window(FormattedTextControl(self.tool_details), dont_extend_height=True,
+                   wrap_lines=False, style="class:details"),
+            filter=Condition(lambda: self.tools.selected is not None and not self.pending_ask))
+        return Layout(HSplit([home, live, panel, queued, details, menu, box, status]), focused_element=input_row)
+
+    def tool_details(self):
+        size = self.app.output.get_size()
+        return self.tools.render(size.columns, size.rows)
+
+    def pending_text(self):
+        with self.start_lock:
+            items = self.pending.copy()
+            paused = self.paused
+        header = "已暂停" if paused else "待发送"
+        rows = [("class:status.key", f" {header} {len(items)}   Alt+↑ 取回最后一条")]
+        for mode, msg in items[-3:]:
+            rows.append(("class:panel.name" if mode == "steer" else "class:meta.mode",
+                         f"\n  {mode.title()}  "))
+            rows.append(("class:panel", ui.first_line(msg.preview)))
+        return rows
+
+    def home_text(self):
+        size = self.app.output.get_size()
+        return welcome_text(max(1, size.columns - 1), size.rows)
+
+    def live_text(self):
+        width = max(1, self.app.output.get_size().columns - 1)
+        return ANSI(self.stream.live(width))
+
+    def has_agents(self):
+        return bool(self.agent.subagents and self.agent.subagents.active())
+
+    def panel_text(self):
+        """输入框上方常驻的小面板：运行中的子 Agent 一行一个，显示步数、耗时和正在执行的命令。"""
+        rows = []
+        active = self.agent.subagents.active()
+        for s in active[:3]:
+            frame = SPINNER[int(time.monotonic() * 10) % len(SPINNER)]
+            rows.append(("class:panel", f"  {frame} "))
+            rows.append(("class:panel.name", f"{s.name} "))
+            rows.append(("class:panel", f"{s.step_text()} · {s.elapsed():.0f}s"))
+            if s.last_action:
+                rows.append(("class:panel", f" · {s.last_action[:52]}"))
+            rows.append(("class:panel", chr(10)))
+        extra = len(active) - 3
+        if extra > 0:
+            rows.append(("class:panel", f"  … 还有 {extra} 个（/agents 查看）" + chr(10)))
+        return rows
+
+    def placeholder_text(self):
+        if self.pending_ask:
+            return "输入 y 确认，其他任意内容拒绝"
+        if self.focus is not None:
+            if self.focus.status in ("完成", "出错", "已终止"):
+                return f"子 Agent {self.focus.name} 已{self.focus.status}，/back 返回主 Agent"
+            return f"发给子 Agent {self.focus.name}（/back 返回主 Agent）"
+        if self.busy():
+            return "Enter 追加指令，Alt+Enter 排到任务结束后"
+        if self.agent.plan_mode:
+            return "描述调研目标，Bash 仅限只读命令"
+        return "描述任务，或输入 / 查找命令"
+
+    def meta_text(self):
+        a = self.agent
+        mode = "Plan" if a.plan_mode else "Build"
+        if self.pending_ask:
+            mode = "Confirm"
+        rows = [("class:meta.mode", "   " + mode)]
+        if a.swarm_mode:
+            rows.append(("class:meta.mode", " + Swarm"))
+        if self.focus is not None:
+            rows.append(("class:focus.bar", f" ↳ {self.focus.name}"))
+        rows.append(("class:box", f"   {a.config['model']}"))
+        rows.append(("class:meta", f"  ·  {a.config['api']}"))
+        if a.config.get("effort"):
+            rows.append(("class:meta", f"  ·  {a.config['effort']}"))
+        width = self.app.output.get_size().columns - 1
+        label = context_label(a)
+        if fragment_list_width(rows) + Text(label).cell_len + 3 > width:
+            label = f"上下文 {ui.k(a.context_tokens)}"
+        return joined(rows, [("class:meta", label + "  ")], width)
+
+    def status_left(self):
+        if self.pending_ask:
+            return [("class:status.warn", " y 确认    Enter 拒绝")]
+        if self.buffer.complete_state:
+            return [("class:status.key", " ↑↓ 选择   Enter 补全")]
+        if self.time_to_exit():
+            return [("class:status.warn", " 再按一次 Ctrl+C 退出")]
+        if self.busy():
+            frame = SPINNER[int(time.monotonic() * 10) % len(SPINNER)]
+            action = "执行中"
+            if self.busy_since is not None:
+                action = f"生成中 {time.monotonic() - self.busy_since:.0f}s"
+            return [("class:status.busy", f" {frame} {action}"), ("class:status", "   Esc 中断")]
+        if self.has_agents():
+            n = len(self.agent.subagents.active())
+            return [("class:status.busy", f" ● {n} 个子任务"), ("class:status.key", "   /agents 查看")]
+        keys = [("class:status.key", " /"), ("class:status", " 命令")]
+        width = self.app.output.get_size().columns
+        if width >= 46:
+            keys += [("class:status.key", "  Shift+Tab"), ("class:status", " 模式")]
+        if width >= 74:
+            keys += [("class:status.key", "  Alt+V"), ("class:status", " 粘贴")]
+        return keys
+
+    def status_text(self):
+        width = self.app.output.get_size().columns
+        left = self.status_left()
+        budget = width - fragment_list_width(left) - 3
+        if budget < 6:
+            return left
+        folder = Text(self.agent.cwd.name or str(self.agent.cwd))
+        folder.truncate(budget // 2 if self.branch and budget >= 18 else budget, overflow="ellipsis")
+        right = [("class:status", folder.plain)]
+        if self.branch and budget >= 18:
+            branch = Text(self.branch)
+            branch.truncate(budget - folder.cell_len - 5, overflow="ellipsis")
+            right += [("class:status", "  ·  "), ("class:panel.name", branch.plain)]
+        return joined(left, right + [("", " ")], width)
+
+    def time_to_exit(self):
+        return time.monotonic() - self.last_ctrl_c < EXIT_WINDOW
+
+    # ---------- 按键 ----------
+
+    def keys(self):
+        kb = KeyBindings()
+
+        @kb.add("s-tab", filter=Condition(lambda: not self.buffer.complete_state))
+        def _(event):
+            if not (self.pending_ask or self.busy() or self.focus or self.has_agents()):
+                self.agent.plan_mode = not self.agent.plan_mode
+
+        @kb.add(Keys.BracketedPaste)
+        def _(event):
+            if event.data:
+                self.paste(event.data)
+
+        @kb.add("c-v", eager=True)
+        @kb.add("escape", "v")
+        def _(event):
+            self.paste()
+
+        @kb.add("c-z", save_before=lambda event: False)
+        def _(event):
+            self.buffer.undo()
+
+        @kb.add("escape", "up")
+        @kb.add("escape", "q")
+        def _(event):
+            self.recall()
+
+        @kb.add("up", filter=Condition(lambda: bool(self.drafts) and not self.buffer.text
+                                      and not self.pending_ask))
+        def _(event):
+            self.buffer.insert_text(self.drafts.pop())
+
+        @kb.add("escape", "enter")
+        @kb.add("c-q", eager=True)
+        def _(event):
+            if not self.pending_ask and not self.on_accept(self.buffer, "queue"):
+                self.buffer.append_to_history()
+                self.buffer.reset()
+                self.buffer.load_history_if_not_yet_loaded()
+
+        viewing = Condition(lambda: self.tools.selected is not None and not self.pending_ask)
+
+        @kb.add("f2")
+        @kb.add("escape", "t")
+        def _(event):
+            if not self.pending_ask:
+                self.tools.toggle()
+
+        @kb.add("f3", filter=viewing)
+        @kb.add("f4", filter=viewing)
+        def _(event):
+            self.tools.move(-1 if event.key_sequence[-1].key == Keys.F3 else 1)
+
+        @kb.add("pageup", filter=viewing)
+        @kb.add("pagedown", filter=viewing)
+        def _(event):
+            direction = -1 if event.key_sequence[-1].key == Keys.PageUp else 1
+            self.tools.offset += direction * self.tools.page_size
+
+        @kb.add("escape")
+        def _(event):
+            if self.pending_ask:
+                self.answer_ask("n")
+            elif self.buffer.complete_state:
+                self.buffer.cancel_completion()
+            elif self.tools.selected is not None:
+                self.tools.toggle()
+            elif self.busy():
+                self.interrupt()
+
+        @kb.add("enter")
+        def _(event):
+            buffer = event.current_buffer
+            # 补全菜单开着时，回车是"选中"（没用方向键挑过就选第一项），不是发送
+            state = buffer.complete_state
+            if state and state.completions:
+                buffer.apply_completion(state.current_completion or state.completions[0])
+            # 行尾的 \ 加回车表示换行，方便输入多行任务
+            elif buffer.document.text_before_cursor.endswith("\\"):
+                buffer.delete_before_cursor()
+                buffer.insert_text("\n")
+            else:
+                buffer.validate_and_handle()
+                # reset 后立即开始加载历史，不等下一帧重绘。
+                buffer.load_history_if_not_yet_loaded()
+
+        @kb.add("c-c")
+        def _(event):
+            # 忙时也优先保护草稿，避免清空输入时意外取消任务。
+            if self.pending_ask:
+                self.answer_ask("n")
+            elif self.buffer.text:
+                self.drafts.append(self.buffer.text)
+                self.buffer.reset()
+                self.last_ctrl_c = 0
+            elif self.busy():
+                self.interrupt()
+            elif self.time_to_exit():
+                event.app.exit()
+            else:
+                self.last_ctrl_c = time.monotonic()
+
+        @kb.add("c-o")
+        def _(event):
+            ui.show_thinking()  # 上一次的完整思考内容
+
+        @kb.add("c-d")
+        def _(event):
+            if not self.buffer.text and not self.busy() and not self.pending:
+                event.app.exit()
+
+        return kb
+
+    # ---------- 输入处理 ----------
+
+    def paste(self, text=None):
+        """终端已发来文本时不读取宿主剪贴板，避免把之前的截图误发出去。"""
+        try:
+            if text is None:
+                path = clipboard.image_from_clipboard()
+                if path:
+                    token = self.editor.image(path)
+                    self.buffer.insert_text(token)
+                    return
+                text = clipboard.text_from_clipboard()
+            if text:
+                self.buffer.insert_text(self.editor.paste(text))
+            else:
+                ui.error("没有可粘贴的图片或文字，请检查系统剪贴板工具")
+        except (OSError, ValueError) as exc:
+            ui.error(f"粘贴失败：{exc}")
+
+    def recall(self):
+        if self.pending_ask:
+            return
+        with self.start_lock:
+            if not self.pending:
+                return
+            _, msg = self.pending.pop()
+            if not self.pending:
+                self.paused = False
+        # 取回时不覆盖正在编辑的内容。
+        if self.buffer.text:
+            self.drafts.append(self.buffer.text)
+            self.buffer.reset()
+        self.buffer.insert_text(msg.raw)
+        self.app.invalidate()
+
+    def on_accept(self, buffer, mode="steer"):
+        raw = buffer.text
+        text = raw.strip()
+        if self.pending_ask:
+            self.answer_ask(text)
+            return False
+        if not text:
+            return False
+        self.last_ctrl_c = 0
+        self.show_welcome = False
+        # 有些终端拖入文件只会逐字键入绝对路径，不带 bracketed paste 事件。
+        path = image_path(text, self.agent.cwd)
+        if path:
+            try:
+                buffer.text = self.editor.image(path)
+                buffer.cursor_position = len(buffer.text)
+            except (OSError, ValueError) as exc:
+                ui.error(f"无法读取图片：{exc}")
+            return True  # 显示附件供确认，再按一次 Enter 发送
+        msg = self.editor.message(raw)
+        if self.focus is not None and not text.startswith("/"):
+            if not isinstance(msg.content, str):
+                ui.error("子任务追加指令只支持文字，请先移除图片")
+                return True
+            sub = self.focus
+            if sub.send(msg.content):
+                ui.info(f"已发给 {sub.name}（下一步生效）")
+            else:
+                ui.error(f"{sub.name} 已经结束，请重新发送")
+                self.focus = None
+                return True
+        elif text.startswith("/"):
+            if self.busy() or self.pending:
+                ui.info("任务进行中或队列未清空，保留命令草稿")
+                return True
+            if not isinstance(msg.content, str):
+                ui.error("斜杠命令不接受图片")
+                return True
+            ui.user(msg.preview)
+            try:
+                run_command(self.agent, msg.content.strip())
+            except SystemExit:
+                self.app.exit()
+            except Exception as exc:
+                ui.error(f"命令出错：{exc!r}")
+        elif not self.start_task(msg, mode):
+            ui.info("队列已暂停，请用 Alt+↑ 取回未发送的消息")
+            return True
+        self.app.invalidate()
+        return False
+
+    def take_steering(self):
+        """仅由主 Agent 在工具结果全部回填之后调用。"""
+        with self.start_lock:
+            if self.paused or self.interrupted:
+                return []
+            ready = [msg for mode, msg in self.pending if mode == "steer"]
+            self.pending[:] = [item for item in self.pending if item[0] != "steer"]
+        for msg in ready:
+            ui.user(msg.preview)
+        return [msg.content for msg in ready]
+
+    def start_task(self, msg, mode="steer"):
+        """任务接力和接收输入共用同一把锁，最后一次模型响应期间送来的指令也不会丢。"""
+        with self.start_lock:
+            if self.paused or self.interrupted:
+                return False
+            if self.busy():
+                if msg is not None:
+                    self.pending.append((mode, msg))
+                return True
+            done = self.worker_done = threading.Event()
+            self.worker = threading.Thread(target=self.work, args=(msg, done), daemon=True)
+            self.worker.start()
+            return True
+
+    def work(self, msg, done):
+        try:
+            while True:
+                if msg is not None:
+                    ui.user(msg.preview)
+                ok = self.run_rounds(msg.content if msg is not None else None)
+                with self.start_lock:
+                    if not ok or self.interrupted or not self.pending:
+                        self.finish_worker(done)
+                        return
+                    # 如果上一轮已没有工具可调用，迟到的 Steer 优先于排队任务。
+                    index = next((i for i, item in enumerate(self.pending) if item[0] == "steer"), 0)
+                    _, msg = self.pending.pop(index)
+        except KeyboardInterrupt:
+            ui.info("已中断")
+        finally:
+            if not done.is_set():
+                with self.start_lock:
+                    self.finish_worker(done)
+            self.app.invalidate()
+
+    def finish_worker(self, done):
+        self.paused = bool(self.pending)
+        self.interrupted = False
+        done.set()
+
+    def run_rounds(self, text):
+        self.wake_rounds = 0
+        current = text
+        while True:
+            if self.run_one(self.agent, current) is False:
+                return False
+            if self.agent.max_steps is not None or not self.agent.pending_reports():
+                return True
+            if self.wake_rounds >= 8:
+                ui.info("子 Agent 还有未送达的汇报，直接输入任意内容继续")
+                return True
+            self.wake_rounds += 1
+            ui.info("收到后台子 Agent 汇报，自动继续本轮", label="")
+            current = None
+
+    def watch(self):
+        """常驻观察线程：主 Agent 空闲时，后台子 Agent 的汇报一到就自动开一轮。
+
+        没有它会出现"丢失唤醒"：主 Agent 的回合结束时 worker 还在跑，汇报落进收件箱，
+        但没有任何人叫醒父会话，用户得随便说一句话才能看到结果。
+        （Antigravity 用 Stop Hook 在休眠前复查黑板；我们这边没有休眠，改成空闲时轮询内存里的收件箱。）"""
+        next_check = 0
+        while True:
+            if time.monotonic() >= next_check:
+                self.branch = git_branch(self.agent.cwd)
+                next_check = time.monotonic() + 4
+            time.sleep(0.4)
+            subs = self.agent.subagents
+            if not subs or not subs.has_pending() or self.waking or self.busy() or self.paused:
+                continue
+            self.waking = True
+            try:
+                if not self.busy() and subs.has_pending():
+                    ui.info("后台子 Agent 汇报到了，自动继续本轮", label="")
+                    self.start_task(None)
+            finally:
+                self.waking = False
+            time.sleep(0.4)  # 让刚启动的任务先占住 busy，别在同一份汇报上再唤醒一次
+
+    def interrupt(self):
+        """往后台线程里抛 KeyboardInterrupt。它要等线程回到 Python 代码时才生效，
+        所以模型请求、bash 命令、MCP 调用都改成了每 0.1 秒醒一次的等法（见 agent.wait_interruptibly）。"""
+        with self.start_lock:
+            if not self.busy() or self.interrupted or not self.worker.ident:
+                return
+            self.interrupted = True
+            ctypes.pythonapi.PyThreadState_SetAsyncExc(
+                ctypes.c_ulong(self.worker.ident), ctypes.py_object(KeyboardInterrupt))
+        ui.info("正在中断…" + ("（后台子 Agent 仍在运行，/kill all 可全部终止）" if self.has_agents() else ""))
+
+    # ---------- 给 ui 用的两个钩子（在后台线程里被调用） ----------
+
+    @contextmanager
+    def thinking(self):
+        self.busy_since = time.monotonic()
+        try:
+            yield
+        finally:
+            self.busy_since = None
+            self.app.invalidate()
+
+    def ask(self, question):
+        """扩展（如危险命令确认）要用户回答 y/N：把问题打印出来，等用户在输入框里回答。
+        一次只问一个（ui.CONFIRM_LOCK）：swarm 的多个 worker 可能同时要确认，两个提示会抢同一行输入。
+        每 0.1 秒回一次 Python，Ctrl+C 塞进来的 KeyboardInterrupt 才能马上生效。"""
+        with ui.CONFIRM_LOCK:
+            ui.console.print(Text(f"\n{' ' * ui.INDENT}{question} [y/N]", f"bold {ui.ORANGE}"))
+            done, box = threading.Event(), {}
+            pending = (done, box)
+            self.pending_ask = pending
+            self.app.invalidate()
+            try:
+                while not done.wait(0.1):
+                    pass
+            finally:
+                if self.pending_ask is pending:
+                    self.pending_ask = None
+            return box.get("answer", False)
+
+    def answer_ask(self, text):
+        done, box = self.pending_ask
+        self.pending_ask = None
+        box["answer"] = text.strip().lower() == "y"
+        done.set()
+
+    def run(self):
+        threading.Thread(target=self.watch, daemon=True, name="subagent-watch").start()
+        with patch_stdout(raw=True):
+            self.app.run()
