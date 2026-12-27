@@ -61,6 +61,18 @@ def tested(messages):
     return False
 
 
+def trim_history(messages):
+    """Bound repeated Bash output in the wire copy, never in the test evidence."""
+    latest = max((i for i, m in enumerate(messages) if m["role"] == "assistant"), default=0)
+    for i, message in enumerate(messages):
+        if message["role"] != "tool":
+            continue
+        limit = 4400 if i > latest else 460
+        body = message["content"]
+        if len(body) > limit:
+            message["content"] = body[:limit - 180] + "\n[output shortened for context]\n" + body[-180:]
+
+
 class Chat(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         if self.path != "/v1/chat/completions" or self.server.phase == "closed":
@@ -79,6 +91,7 @@ class Chat(http.server.BaseHTTPRequestHandler):
         else:
             if tested(messages):
                 self.server.tested = True
+            trim_history(messages)
         send(request=req)
         data = sys.stdin.buffer.readline()
         if recall:
@@ -126,7 +139,11 @@ def run(root, server):
     task = f"""在一次性副本中给 Sevolo 自己实现只读 /memory stats。只修改 sevolo/commands.py，
 新增 {TEST} 用 unittest 验证真实命令。用 memory.topics(agent.cwd) 按 scope 计数，
 用 ui.plain 精确输出“项目 2 · 全局 1”（数字随数据变化），Plan 模式也可用。
-不要提交、创建真实记忆或改其他文件。请用 bash 操作，精简读取输出，最多 10 轮。
+不要提交、创建真实记忆或改其他文件。本轮预算紧张，目标 5 轮。一次回复可含多个独立 bash 调用，按顺序执行。
+首轮请一次发出 5 个调用：三本必读指南各一次、git 状态与自检一次、源码检查一次。
+只需查看 commands.py 第 47-55 行和 memory.py 第 37-46 行，避免全文件输出。
+第二轮写代码和测试，下一轮核对 diff 并运行验证。旧工具输出会截断，保留关键信息。
+cmd_memory(agent, arg) 直接接收 stats，测试可用临时目录和 unittest.mock.patch 隔离。
 验收程序会独立跑 --verify-self 并重启。你必须自己最后单独执行以下 bash 命令并确保有测试通过
 {CHECK}
 最后一行严格使用以下格式，把括号内容替换为可复用的实际实现和验证经验，保留随机校验串
