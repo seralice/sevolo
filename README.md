@@ -196,13 +196,14 @@ Sevolo 将长期经验和对话历史分开。全局经验放在 `~/.sevolo/memo
 | `/memory show project Maven-构建` | 查看一条完整经验 |
 | `/memory forget project Maven-构建` | 删除指定主题 |
 | `/memory save project` | 确认保存本轮候选，跨项目复用时可改用 `global` |
-| `/memory compat on` 或 `/memory compat off` | 在当前进程内切换 Claude Code 自动记忆 |
+| `/memory compat claude on` 或 `off` | 仅切换 Claude Code 自动记忆。旧命令 `/memory compat on` 和 `/memory compat off` 仍只影响 Claude Code |
+| `/memory compat codex on` 或 `off` | 仅切换 Codex 自动记忆 |
 
 交互式 Build 任务中，模型可在回答末尾提出一条 `Memory: 主题 | 现象、原因、解决方法和验证`。仅当本轮最后一次 Bash 返回 0 且任务及守卫检查成功时，CLI 才提供待确认候选。退出码不能证明经验正确，请在保存前检查内容和作用域。候选随下一条任务或切换会话清除，回答本身仍在会话历史中。没有额外的总结请求。Plan 模式不能写入或删除经验。
 
 每轮任务开始时按输入文字匹配主题名，英文按单词、中文按相邻字对匹配。可在任务里用 `@Maven-构建` 优先指定主题。项目同名经验覆盖全局，同等匹配时项目优先。最多读取 3 条，每条限 1200 字符。保存时不覆盖同名文件。主题用中英文、数字、下划线和连字符，最长 64 个字符。请勿存入密钥、原始日志和用户隐私。
 
-#### 项目说明与 Claude Code 自动记忆
+#### 项目说明与外部自动记忆
 
 全局和项目说明默认启用，分别按下表从左到右选取第一份可读、非空的文件。先加载全局说明，再加载项目说明。两者冲突时优先遵循项目说明。
 
@@ -211,15 +212,31 @@ Sevolo 将长期经验和对话历史分开。全局经验放在 `~/.sevolo/memo
 | 全局 | `~/.sevolo/SEVOLO.md` | `~/.claude/CLAUDE.md` | `~/.codex/AGENTS.md` |
 | 项目 | `SEVOLO.md` | `CLAUDE.md` | `AGENTS.md` |
 
-从 Git 子目录启动时使用当前工作树根目录，没有 Git 仓库时使用启动目录。每层最多读取 8000 字符，也识别全小写文件名。用 `/memory` 查看两层选中的文件。选中说明会随提示词发送给当前模型，即使 Claude Code 自动记忆关闭也会加载。请不要在说明文件中存放密钥。
+从 Git 子目录启动时使用当前工作树根目录，没有 Git 仓库时使用启动目录。每层最多读取 8000 字符，也识别全小写文件名。用 `/memory` 查看两层选中的文件。选中说明会随提示词发送给当前模型，即使两个自动记忆开关都关闭也会加载。请不要在说明文件中存放密钥。
 
-[Claude Code 自动记忆](https://code.claude.com/docs/en/memory) 单独控制，默认关闭。用 `/memory compat on` 临时开启，或在 `~/.sevolo/config.json` 设置 `"claude_auto_memory": true`。旧的 `external_memory` 不会授权读取私人记忆。用 `/memory compat off` 关闭当前进程中的自动记忆读取。
+两种自动记忆均默认关闭，独立控制。`/memory` 会分别显示状态和已启用的目录。命令只影响当前进程，长期设置请在 `~/.sevolo/config.json` 合并以下字段。示例仅启用 Codex。旧字段 `external_memory` 不启用任何自动记忆。
+
+```json
+{
+  "claude_auto_memory": false,
+  "codex_auto_memory": true,
+  "codex_memory_version": "auto"
+}
+```
+
+**[Codex 自动记忆](https://developers.openai.com/codex/memories/)**
+
+- 使用 `CODEX_HOME`，默认 `~/.codex`。`auto` 先查 `memories/`，没有可用的非空索引或摘要时再查 `memories_v2/`。两套目录并存时只选一套，可设为 `v1` 或 `v2` 指定。Sevolo 不解析 Codex 的配置文件。
+- 只读加载 `memory_summary.md` 的 User preferences 段（最多 1200 字符）。项目经验按当前任务关键词检索 `MEMORY.md` 的 Task Group 或摘要中引用的 `rollout_summaries/*.md`。要求记录中的绝对 `cwd` 能归入当前工作树。缺少路径、混合项目、无法识别的格式会跳过。每轮最多 3 条项目经验，每条最多 1200 字符。
+- 只检查摘要前 32000 字符、登记表前 512000 字符和最多 12 份匹配的摘要文件。不导入整个用户画像，不读取原始会话、`raw_memories.md` 或数据库，不写回 Codex。
+
+**[Claude Code 自动记忆](https://code.claude.com/docs/en/memory)**
 
 - 开启后，Sevolo 尝试只读访问当前仓库对应的 `~/.claude/projects/<项目目录名>/memory/`。支持 `CLAUDE_CONFIG_DIR`，也支持与它一起设置的 `CLAUDE_CODE_PROJECT_DIR_NAME`。不会遍历其他项目或导入会话记录。
 - 每次读取 `MEMORY.md` 的前 200 行，最多 6000 字符。按任务关键词匹配索引描述和文件名，最多再读取同目录 3 篇主题，每篇最多 1200 字符。不跟随文件链接或索引中的跨目录路径，不写回 Claude Code。
 - 路径推算可能不适用于长路径或自定义存储位置。若 `/memory` 显示的目录不对，请在 Sevolo 用户配置里为主工作树指定实际路径，例如 `"claude_memory_dirs": {"/home/me/repo": "/home/me/custom-memory"}`。Windows 路径键使用正斜杠。不会采用仓库内的 Claude 设置重定向读取位置。
 
-开启时，索引和匹配的主题会作为上下文发送给当前模型。关闭后从下一轮停止注入，既有对话和已运行的任务不受影响。需要干净上下文时可使用 `/clear`。此开关只控制自动加载，不限制用户主动要求的文件访问或其他扩展。
+两种自动记忆开启后，选中的偏好、索引或经验会作为上下文发送给当前模型。关闭后从下一轮停止注入，既有对话和已运行的任务不受影响。需要干净上下文时可使用 `/clear`。此开关只控制自动加载，不限制用户主动要求的文件访问或其他扩展。
 
 ### 开发手册与自我修改
 

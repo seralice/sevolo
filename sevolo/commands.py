@@ -1,6 +1,6 @@
 """斜杠命令：以 / 开头的输入不发给模型，由这里处理。每个命令是一个函数 fn(agent, arg)，arg 是命令后面的文字。"""
 from sevolo import session as session_store
-from sevolo import handbook, memory, snapshot, toolbox, ui
+from sevolo import codex_memory, handbook, memory, snapshot, toolbox, ui
 from sevolo.subagents import RUNNING, WAITING
 from sevolo.prompt import build_system_prompt
 from sevolo.providers import EFFORTS, PROVIDERS
@@ -57,7 +57,12 @@ def cmd_memory(agent, arg):
             if memory.external(agent.config):
                 directory = memory.claude_directory(root, agent.config)
                 ui.info(f"记忆目录 {directory}" if directory else "未找到当前项目的 Claude Code 记忆目录")
-            ui.info("/memory compat on|off")
+            if codex_memory.enabled(agent.config):
+                directory = codex_memory.directory(agent.config)
+                ui.info(f"Codex 自动记忆 开启 · {directory or '未找到可用记忆目录'}")
+            else:
+                ui.info("Codex 自动记忆 关闭")
+            ui.info("/memory compat claude|codex on|off")
             for scope, topic in memory.topics(agent.cwd):
                 ui.plain(f"[{scope}] {topic}")
             if agent.pending_lesson:
@@ -66,8 +71,13 @@ def cmd_memory(agent, arg):
                 ui.info("/memory save project 或 /memory save global")
             ui.info("/memory add project 主题 内容 · /memory show|forget 范围 主题")
             return
-        if arg in ("compat on", "compat off"):
-            agent.config["claude_auto_memory"] = arg == "compat on"
+        if arg in ("compat codex on", "compat codex off"):
+            agent.config["codex_auto_memory"] = arg.endswith(" on")
+            ui.info("已开启 Codex 自动记忆，只读加载偏好与相关项目经验" if codex_memory.enabled(agent.config)
+                    else "已关闭 Codex 自动记忆，已有对话记录不变")
+            return
+        if arg in ("compat on", "compat off", "compat claude on", "compat claude off"):
+            agent.config["claude_auto_memory"] = arg.endswith(" on")
             ui.info("已开启 Claude Code 自动记忆，只读加载当前项目的索引与相关主题" if memory.external(agent.config)
                     else "已关闭 Claude Code 自动记忆，全局和项目说明及已有对话记录不变")
             return
@@ -370,7 +380,7 @@ COMMANDS = {
     "/clear": (cmd_clear, "新开一个会话，旧会话保留可用 /resume 找回"),
     "/session": (cmd_session, "当前会话的 id、路径和消息数"),
     "/resume": (cmd_resume, "列出或恢复之前的会话：/resume <序号|id>"),
-    "/memory": (cmd_memory, "管理全局和项目经验 · 兼容 Claude Code 自动记忆"),
+    "/memory": (cmd_memory, "管理全局和项目经验 · 兼容 Claude Code 和 Codex 自动记忆"),
     "/guide": (cmd_guide, "查看开发手册目录或 /guide verification"),
     "/system": (cmd_system, "查看当前的系统提示词"),
     "/tools": (cmd_tools, "查看或迁移工具 · /tools global|project 文件名"),

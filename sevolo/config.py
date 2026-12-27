@@ -2,7 +2,7 @@
 
 配置优先级：环境变量 SEVOLO_API / SEVOLO_MODEL / SEVOLO_BASE_URL / SEVOLO_API_KEY / SEVOLO_EFFORT
          > ~/.sevolo/config.json > 默认值。
-claude_auto_memory 只有显式布尔值 true 才读取 Claude Code 的项目自动记忆。
+claude_auto_memory 与 codex_auto_memory 各自仅在显式布尔值 true 时开启。
 只能写在 config.json 里的：mcp_servers；anthropic_input_includes_cache（网关返回的 Anthropic input_tokens
 已含缓存部分时设为 true，否则命中率会被算低，见 providers.py）。
 

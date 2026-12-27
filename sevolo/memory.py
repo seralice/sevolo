@@ -251,8 +251,10 @@ def context(cwd, settings, task):
     parts.extend(recall(cwd, task))
     if external(settings):
         parts.extend(claude_notes(root, settings, task))
-    else:
-        parts.append("Other agents' automatic memory stores are disabled. Do not seek them out.")
+    from sevolo import codex_memory
+    if codex_memory.enabled(settings):
+        parts.extend(codex_memory.notes(root, settings, task))
+    parts.append("Use only the supplied external notes. Do not search other agents' memory stores.")
     defaults = global_guidance()
     selected = guidance(root)
     if defaults and selected:
