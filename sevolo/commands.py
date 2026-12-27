@@ -62,6 +62,7 @@ def cmd_memory(agent, arg):
                 ui.info(f"Codex 自动记忆 开启 · {directory or '未找到可用记忆目录'}")
             else:
                 ui.info("Codex 自动记忆 关闭")
+            ui.info("/memory stats 查看项目和全局经验数量")
             ui.info("/memory compat claude|codex on|off")
             for scope, topic in memory.topics(agent.cwd):
                 ui.plain(f"[{scope}] {topic}")
@@ -86,6 +87,12 @@ def cmd_memory(agent, arg):
         topic, _, text = details.strip().partition(" ")
         if action == "show" and topic and not text:
             ui.plain(memory.read(memory.path_for(agent.cwd, scope, topic)))
+            return
+        if arg == "stats":
+            counts = {scope: 0 for scope in memory.SCOPES}
+            for item_scope, _ in memory.topics(agent.cwd):
+                counts[item_scope] = counts.get(item_scope, 0) + 1
+            ui.plain(f"项目 {counts['project']} · 全局 {counts['global']}")
             return
         if agent.plan_mode:
             raise ValueError("Plan 模式下不能写入或删除经验")
