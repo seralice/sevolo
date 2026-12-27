@@ -140,6 +140,7 @@ def make_child(agent, label, extra_system, max_steps, sub):
     child = Agent(dict(agent.config), agent.cwd)
     child.is_worker = True
     child.label = label
+    child.tool_view = agent.tool_view
     child.max_steps = max_steps
     child.system_extra = extra_system
     child.no_hooks = True           # 不触发 before_agent_start，system 由 system_extra 决定

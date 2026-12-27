@@ -31,6 +31,7 @@ from rich.text import Text
 from sevolo import clipboard, ui
 from sevolo.commands import COMMANDS, run_command
 from sevolo.config import HOME_DIR
+from sevolo.tool_view import ToolView
 from sevolo.editor import Editor, EditorHistory, image_path
 
 SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
@@ -104,6 +105,7 @@ class Repl:
         self.wake_rounds = 0        # 自动续轮次数，防止子 Agent 反复汇报把终端刷爆
         self.waking = False         # 观察线程正在唤醒主 Agent，防止同一份汇报唤醒两次
         self.start_lock = threading.Lock()  # 观察线程和用户可能同时发起新任务，串行化
+        self.tools = agent.tool_view = ToolView()
         self.editor = Editor(agent.cwd)
         self.drafts = deque(maxlen=10)
         self.pending = []  # 按提交时间保存 (steer / queue, Message)，与 worker 的切换共用锁
@@ -166,7 +168,15 @@ class Repl:
             Window(FormattedTextControl(self.pending_text), height=Dimension(min=1, max=4),
                    dont_extend_height=True, wrap_lines=False),
             filter=Condition(lambda: bool(self.pending)))
-        return Layout(HSplit([home, live, panel, queued, menu, box, status]), focused_element=input_row)
+        details = ConditionalContainer(
+            Window(FormattedTextControl(self.tool_details), dont_extend_height=True,
+                   wrap_lines=False, style="class:box"),
+            filter=Condition(lambda: self.tools.selected is not None and not self.pending_ask))
+        return Layout(HSplit([home, live, panel, queued, details, menu, box, status]), focused_element=input_row)
+
+    def tool_details(self):
+        size = self.app.output.get_size()
+        return self.tools.render(size.columns, size.rows)
 
     def pending_text(self):
         with self.start_lock:
@@ -315,6 +325,26 @@ class Repl:
             if not self.pending_ask and not self.on_accept(self.buffer, "queue"):
                 self.buffer.append_to_history()
                 self.buffer.reset()
+                self.buffer.load_history_if_not_yet_loaded()
+
+        viewing = Condition(lambda: self.tools.selected is not None and not self.pending_ask)
+
+        @kb.add("f2")
+        @kb.add("escape", "t")
+        def _(event):
+            if not self.pending_ask:
+                self.tools.toggle()
+
+        @kb.add("f3", filter=viewing)
+        @kb.add("f4", filter=viewing)
+        def _(event):
+            self.tools.move(-1 if event.key_sequence[-1].key == Keys.F3 else 1)
+
+        @kb.add("pageup", filter=viewing)
+        @kb.add("pagedown", filter=viewing)
+        def _(event):
+            direction = -1 if event.key_sequence[-1].key == Keys.PageUp else 1
+            self.tools.offset += direction * self.tools.page_size
 
         @kb.add("escape")
         def _(event):
@@ -322,6 +352,8 @@ class Repl:
                 self.answer_ask("n")
             elif self.buffer.complete_state:
                 self.buffer.cancel_completion()
+            elif self.tools.selected is not None:
+                self.tools.toggle()
             elif self.busy():
                 self.interrupt()
 
@@ -338,6 +370,8 @@ class Repl:
                 buffer.insert_text("\n")
             else:
                 buffer.validate_and_handle()
+                # reset 后立即开始加载历史，不等下一帧重绘。
+                buffer.load_history_if_not_yet_loaded()
 
         @kb.add("c-c")
         def _(event):

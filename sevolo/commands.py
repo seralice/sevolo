@@ -103,6 +103,8 @@ def cmd_clear(agent, arg):
     """新开一个会话，而不是清空内存继续写同一个文件——旧会话要能 /resume 回来。"""
     old = agent.session.id if agent.session else "（未落盘）"
     agent.messages.clear()
+    if agent.tool_view:
+        agent.tool_view.clear()
     agent.context_tokens = 0
     agent.usage = {k: 0 for k in agent.usage}
     agent.session = session_store.create(agent.cwd, agent.config["api"], agent.config["model"])
@@ -153,6 +155,8 @@ def cmd_resume(agent, arg):
     if agent.session:
         agent.save_session()  # 先把当前会话存好再切走
     agent.resume_session(loaded)
+    if agent.tool_view:
+        agent.tool_view.clear()
     ui.info(f"已恢复会话 {loaded.id}（{len(agent.messages)} 条消息，{loaded.meta.get('cwd', '')}）")
     if loaded.meta.get("cwd") and str(agent.cwd) != loaded.meta["cwd"]:
         ui.info(f"注意：原会话在 {loaded.meta['cwd']} 打开，当前目录是 {agent.cwd}，bash 仍在当前目录执行")

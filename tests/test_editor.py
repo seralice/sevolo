@@ -174,3 +174,25 @@ class InputTests(unittest.IsolatedAsyncioTestCase):
             self.pipe.send_text("\x03")
             await self.until(lambda: interrupt.called)
             interrupt.assert_called_once()
+
+    async def test_tool_panel_keys_preserve_draft(self):
+        view = self.repl.tools
+        with patch.object(ui.console, "print"):
+            first = view.begin("bash", {}, "", "echo hello")
+            view.end(first, "exit=0\nhello")
+            second = view.begin("bash", {}, "", "seq 50")
+            view.end(second, "exit=1\n" + "\n".join(map(str, range(50))))
+        self.pipe.send_text("draft\x1bOQ")
+        await self.until(lambda: view.selected == second.number)
+        self.assertIn("exit=1", self.repl.tool_details()[0][1])
+        self.pipe.send_text("\x1b[6~")
+        await self.until(lambda: view.offset > 0)
+        self.pipe.send_text("\x1b[5~")
+        await self.until(lambda: view.offset == 0)
+        self.pipe.send_text("\x1bOR")
+        await self.until(lambda: view.selected == first.number)
+        self.pipe.send_text("\x1bOS")
+        await self.until(lambda: view.selected == second.number)
+        self.pipe.send_text("\x1bt")
+        await self.until(lambda: view.selected is None)
+        self.assertEqual(self.repl.buffer.text, "draft")

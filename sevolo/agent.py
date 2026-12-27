@@ -124,6 +124,7 @@ class Agent:
         self.last_answer_streamed = False
         self.last_action = ""
         self.loaded_extensions = []
+        self.tool_view = None
         self.take_steering = None  # 交互主循环提供，子 Agent 仍使用自己的 inbox
 
     def switch_model(self, api=None, model=None, effort=None):
@@ -352,15 +353,25 @@ class Agent:
                 shown = args.get("command", "") if name == "bash" else ui.tool_label(name, args)
                 self.last_action = " ".join(shown.split())[:60]
                 self.note("command", self.last_action)
-                ui.command(shown, self.label, tool=name)
+                if self.tool_view:
+                    entry = self.tool_view.begin(name, args, self.label, shown)
+                else:
+                    ui.command(shown, self.label, tool=name)
                 # tool_result 钩子也放在 try 里：扩展处理结果时抛异常，同样回填给模型，不让整个任务崩掉
                 try:
                     output = self.dispatch(call)
                     output = self.emit("tool_result", output, call=call)
                 except Exception as e:
                     output = f"工具:{name},执行出错:{e!r},检查参数后重试!"
+                except BaseException:
+                    if self.tool_view:
+                        self.tool_view.end(entry, None)
+                    raise
                 self.note("output", ui.first_line(output))
-                ui.output(output, self.label)
+                if self.tool_view:
+                    self.tool_view.end(entry, output)
+                else:
+                    ui.output(output, self.label)
                 self.messages.append({"role": "tool", "tool_call_id": call["id"], "content": output})
             self.save_session()  # 一步的工具结果都写完了再存，减少写盘次数
 
