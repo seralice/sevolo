@@ -9,6 +9,7 @@ from rich.markdown import Heading, Markdown
 from rich.segment import Segment
 from rich.style import Style
 from rich.text import Text
+from rich.cells import cell_len
 from rich.theme import Theme
 
 TEXT = "#e4edea"
@@ -84,9 +85,20 @@ class Gutter:
             yield Segment.line()
 
 
-def user(text):
+def folded(item, detail):
+    if isinstance(console, Console):
+        console.print(item)
+    else:
+        console.print(item, detail=detail)
+
+
+def user(text, content=None):
     console.print()
-    console.print(Gutter(Text(text, TEXT), " ❯ ", "   ", mark_style=f"bold {PRIMARY}", bg=BG_PANEL))
+    if isinstance(content, list):
+        content = "".join(b["text"] if b["type"] == "text" else "[图片]" for b in content)
+    def block(value):
+        return Gutter(Text(value, TEXT), " ❯ ", "   ", mark_style=f"bold {PRIMARY}", bg=BG_PANEL)
+    folded(block(text), block(content) if content and content != text else None)
 
 
 def _tag(label):
@@ -129,9 +141,9 @@ last_thinking = ""        # 上一次的完整思考内容，Ctrl+O 或 /think �
 
 def to_ansi(renderable, width):
     """离屏渲染成带颜色的字符串，交给输入框上方的活动区域显示。"""
-    c = Console(file=io.StringIO(), force_terminal=True, color_system="truecolor", width=width, theme=THEME)
+    c = Console(file=io.StringIO(), force_terminal=True, legacy_windows=False, color_system="truecolor", width=width, theme=THEME)
     with c.capture() as cap:
-        c.print(renderable)
+        c.print(renderable, width=width, overflow="fold")
     return cap.get()
 
 
@@ -188,14 +200,28 @@ class Stream:
     def _think_secs(self):
         return (self.think_end or time.monotonic()) - self.think_start
 
-    def live(self, width):
+    def live(self, width, expanded=False):
         """活动区域的内容（输入框线程每 0.15 秒调一次）。正文没变就用缓存，不重复解析 Markdown。"""
         with self.lock:
             if not self.active:
                 return ""
             parts = []
             if self.thought:
-                parts.append(thinking_line(self._think_secs(), len("".join(self.thought)), self.think_end is not None))
+                thought = "".join(self.thought)
+                if expanded:
+                    parts.append(Text(thought, MUTED))
+                elif self.think_end is None:
+                    # 从末尾按终端列宽截取，保留最新内容，避免中文字符折行。
+                    tail = []
+                    available = max(0, width - 2)
+                    for char in reversed(" ".join(thought[-width * 2:].split())):
+                        available -= cell_len(char)
+                        if available < 0:
+                            break
+                        tail.append(char)
+                    parts.append(Text("∴ " + "".join(reversed(tail)), MUTED, no_wrap=True))
+                else:
+                    parts.append(thinking_line(self._think_secs(), len(thought), True))
             body = "".join(self.body)
             key = (len(body), width)
             if self._cache[:2] == key:
@@ -205,7 +231,7 @@ class Stream:
                 self._cache = (*key, rendered)
         head = to_ansi(Group(*parts), width) if parts else ""
         lines = rendered.rstrip(chr(10)).splitlines()
-        if len(lines) > LIVE_LINES:
+        if not expanded and len(lines) > LIVE_LINES:
             lines = [" " * INDENT + "…"] + lines[-LIVE_LINES:]
         return head + chr(10).join(lines)
 
@@ -221,7 +247,7 @@ class Stream:
         console.print()
         if thought:
             last_thinking = thought
-            console.print(Text(" " * INDENT) + thinking_line(secs, len(thought), True))
+            folded(Text(" " * INDENT) + thinking_line(secs, len(thought), True), Text(thought, MUTED))
         if body:
             if thought:
                 console.print()

@@ -1,12 +1,13 @@
 """上下文压缩：turn_start 钩子。上下文超过阈值时，把较早的消息交给模型总结成一段摘要；
-原文存到 .sevolo/history/ 下，摘要里写明路径，模型需要细节时可以自己 grep 找回。"""
+原文存到 .sevolo/archives/ 下，摘要里写明路径，模型需要细节时可以自己 grep 找回。"""
 import json
 import os
 import time
+import uuid
 
 from sevolo import ui
 
-MAX_CONTEXT = int(os.getenv("SEVOLO_MAX_CONTEXT", "50000"))  # 上一次请求的输入 + 输出超过这个数就压缩
+MAX_CONTEXT = int(os.getenv("SEVOLO_MAX_CONTEXT", "272000"))  # 上一次请求的输入 + 输出超过这个数就压缩
 KEEP_RECENT = 6  # 最近几条消息保留原文
 
 SUMMARY_PROMPT = """把下面的对话记录压缩成一段摘要，后续对话会用这段摘要代替原文。必须保留：
@@ -60,9 +61,9 @@ def summarize(agent, old):
 
 def archive(agent, old):
     """被压缩掉的原文存成文件，返回路径。"""
-    folder = agent.cwd / ".sevolo" / "history"
+    folder = agent.cwd / ".sevolo" / "archives"
     folder.mkdir(parents=True, exist_ok=True)
-    path = folder / f"{time.strftime('%Y%m%d-%H%M%S')}.json"
+    path = folder / f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex}.json"
     path.write_text(json.dumps(old, ensure_ascii=False, indent=2), encoding="utf-8")
     return path.as_posix()
 
@@ -75,8 +76,12 @@ def register(agent):
         if cut == 0:
             return
         old = agent.messages[:cut]
-        path = archive(agent, old)
-        summary = summarize(agent, old)
+        try:
+            path = archive(agent, old)
+            summary = summarize(agent, old)
+        except Exception as exc:
+            ui.error(f"上下文压缩失败，已保留原消息：{type(exc).__name__}")
+            return
         # Anthropic 的 thinking 签名绑定了产生它时的全部前文，前面换成摘要后再回传会 400，所以保留下来的消息里去掉；
         # DeepSeek 的 reasoning_content 是明文、不校验前文，而且带 tools 时必须回传，留着
         kept = drop_reasoning(agent.messages[cut:], apis={"anthropic"})

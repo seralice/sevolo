@@ -1,8 +1,4 @@
-"""主输入区和首屏由 prompt_toolkit 重绘，历史消息保留在终端滚动区。
-- 用 prompt_toolkit 的 Application，但不开全屏：打印过的内容留在终端自己的滚动区，鼠标滚轮、选中复制照常可用。
-- Agent 在后台线程里跑，主线程一直负责输入框，所以模型思考时也能看计时、中断、提前打下一句。
-- 后台线程的打印经过 patch_stdout 转发，出现在输入框上方，不会把输入框冲乱。
-"""
+"""交互终端。输出区占用剩余空间，输入区固定在底部。"""
 import ctypes
 import subprocess
 import threading
@@ -18,7 +14,7 @@ from prompt_toolkit.completion import Completer, Completion
 from prompt_toolkit.filters import Condition
 from prompt_toolkit.formatted_text import ANSI, fragment_list_width
 from prompt_toolkit.keys import Keys
-from prompt_toolkit.key_binding import KeyBindings, merge_key_bindings
+from prompt_toolkit.key_binding import KeyBindings, ConditionalKeyBindings, merge_key_bindings
 from prompt_toolkit.key_binding.defaults import load_key_bindings
 from prompt_toolkit.layout import ConditionalContainer, HSplit, Layout, VSplit, Window
 from prompt_toolkit.layout.controls import BufferControl, FormattedTextControl
@@ -33,6 +29,7 @@ from sevolo import clipboard, ui
 from sevolo.commands import COMMANDS, run_command
 from sevolo.config import HOME_DIR
 from sevolo.tool_view import ToolView
+from sevolo.transcript import Transcript
 from sevolo.editor import Editor, EditorHistory, image_path
 
 SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
@@ -157,14 +154,23 @@ class Repl:
         self.buffer = Buffer(multiline=True, history=EditorHistory(str(HOME_DIR / "history"), self.editor),
                              completer=CommandCompleter(agent.cwd), complete_while_typing=True,
                              auto_suggest=AutoSuggestFromHistory(), accept_handler=self.on_accept)
-        self.app = Application(layout=self.build_layout(), key_bindings=merge_key_bindings([load_key_bindings(), self.keys()]),
-                               style=STYLE, full_screen=False, mouse_support=False, refresh_interval=0.15, erase_when_done=True)
+        self.transcript = Transcript(self.stream)
+        self.buffer.on_text_changed += self.follow_input
+        self.preview = Condition(lambda: self.transcript.expanded)
+        normal = merge_key_bindings([load_key_bindings(), self.keys()])
+        bindings = merge_key_bindings([ConditionalKeyBindings(normal, ~self.preview), self.history_keys()])
+        self.app = Application(layout=self.build_layout(), key_bindings=bindings,
+                               style=STYLE, full_screen=True, mouse_support=True, refresh_interval=0.15, erase_when_done=True)
 
         self.app.timeoutlen = 0.25  # 区分单独 Esc 和 Alt 组合键
 
         # 交互模式下，转圈和确认都改走输入框；rich 的 Live 和 input() 会和输入框抢终端
         ui.thinking = self.thinking
         ui.confirm = self.ask
+
+    def follow_input(self, buffer):
+        if not self.transcript.expanded:
+            self.transcript.top = None
 
     def busy(self):
         return self.worker_done is not None and not self.worker_done.is_set()
@@ -192,9 +198,6 @@ class Repl:
         panel = ConditionalContainer(Window(FormattedTextControl(self.panel_text), height=Dimension(min=1, max=4)),
                                      filter=Condition(self.has_agents))
         status = Window(FormattedTextControl(self.status_text), height=1, wrap_lines=False)
-        # 正在生成的回答（见 ui.Stream）：生成完才打印到滚动区，生成中显示在这里
-        live = ConditionalContainer(Window(FormattedTextControl(self.live_text), dont_extend_height=True),
-                                    filter=Condition(lambda: self.stream is not None and self.stream.active))
         home = ConditionalContainer(
             Window(FormattedTextControl(self.home_text), dont_extend_height=True, wrap_lines=False),
             filter=Condition(lambda: self.show_welcome and not self.buffer.complete_state
@@ -203,15 +206,51 @@ class Repl:
             Window(FormattedTextControl(self.pending_text), height=Dimension(min=1, max=4),
                    dont_extend_height=True, wrap_lines=False),
             filter=Condition(lambda: bool(self.pending)))
-        details = ConditionalContainer(
-            Window(FormattedTextControl(self.tool_details), dont_extend_height=True,
-                   wrap_lines=False, style="class:details"),
-            filter=Condition(lambda: self.tools.selected is not None and not self.pending_ask))
-        return Layout(HSplit([home, live, panel, queued, details, menu, box, status]), focused_element=input_row)
+        self.input_row = input_row
+        self.history_window = Window(self.transcript, height=Dimension(min=1, weight=1000),
+                                     wrap_lines=False, always_hide_cursor=True)
+        controls = ConditionalContainer(HSplit([panel, queued, menu, Window(height=1), box, status],
+                                                padding=0), filter=~self.preview & Condition(lambda: self.transcript.top is None))
+        footer = ConditionalContainer(Window(FormattedTextControl(self.preview_status), height=1,
+                                             wrap_lines=False, style="class:details"), filter=self.preview)
+        return Layout(HSplit([ConditionalContainer(home, filter=~self.preview),
+                              self.history_window, controls, footer]), focused_element=input_row)
 
-    def tool_details(self):
-        size = self.app.output.get_size()
-        return self.tools.render(size.columns, size.rows)
+    def preview_status(self):
+        hint = "确认请求等待中，请先退出预览" if self.pending_ask else "↑↓ 滚动   PgUp/PgDn 翻页   Home/End 首尾"
+        return f" 只读预览   Ctrl+O 返回   {hint}"
+
+    def toggle_preview(self):
+        view = self.transcript
+        view.expanded = not view.expanded
+        view.top = None
+        self.app.layout.focus(self.history_window if view.expanded else self.input_row)
+        self.app.invalidate()
+
+    def history_keys(self):
+        kb = KeyBindings()
+
+        @kb.add("c-o", eager=True)
+        @kb.add("escape", filter=self.preview)
+        def _(event):
+            self.toggle_preview()
+
+        @kb.add("pageup")
+        @kb.add("pagedown")
+        @kb.add("up", filter=self.preview)
+        @kb.add("down", filter=self.preview)
+        @kb.add("home", filter=self.preview)
+        @kb.add("end", filter=self.preview)
+        def _(event):
+            view = self.transcript
+            view.scroll({Keys.PageUp: -view.page, Keys.PageDown: view.page, Keys.Up: -1,
+                         Keys.Down: 1, Keys.Home: -view.limit, Keys.End: view.limit}[event.key_sequence[-1].key])
+
+        @kb.add(Keys.Any, filter=self.preview)
+        def _(event):
+            pass  # 预览时不把输入送到草稿或确认框
+
+        return kb
 
     def pending_text(self):
         with self.start_lock:
@@ -228,10 +267,6 @@ class Repl:
     def home_text(self):
         size = self.app.output.get_size()
         return welcome_text(max(1, size.columns - 1), size.rows)
-
-    def live_text(self):
-        width = max(1, self.app.output.get_size().columns - 1)
-        return ANSI(self.stream.live(width))
 
     def has_agents(self):
         return bool(self.agent.subagents and self.agent.subagents.active())
@@ -307,7 +342,7 @@ class Repl:
         if width >= 46:
             keys += [("class:status.key", "  Shift+Tab"), ("class:status", " 模式")]
         if width >= 74:
-            keys += [("class:status.key", "  Alt+V"), ("class:status", " 粘贴")]
+            keys += [("class:status.key", "  Ctrl+O"), ("class:status", " 预览")]
         return keys
 
     def status_text(self):
@@ -370,33 +405,12 @@ class Repl:
                 self.buffer.reset()
                 self.buffer.load_history_if_not_yet_loaded()
 
-        viewing = Condition(lambda: self.tools.selected is not None and not self.pending_ask)
-
-        @kb.add("f2")
-        @kb.add("escape", "t")
-        def _(event):
-            if not self.pending_ask:
-                self.tools.toggle()
-
-        @kb.add("f3", filter=viewing)
-        @kb.add("f4", filter=viewing)
-        def _(event):
-            self.tools.move(-1 if event.key_sequence[-1].key == Keys.F3 else 1)
-
-        @kb.add("pageup", filter=viewing)
-        @kb.add("pagedown", filter=viewing)
-        def _(event):
-            direction = -1 if event.key_sequence[-1].key == Keys.PageUp else 1
-            self.tools.offset += direction * self.tools.page_size
-
         @kb.add("escape")
         def _(event):
             if self.pending_ask:
                 self.answer_ask("n")
             elif self.buffer.complete_state:
                 self.buffer.cancel_completion()
-            elif self.tools.selected is not None:
-                self.tools.toggle()
             elif self.busy():
                 self.interrupt()
 
@@ -431,10 +445,6 @@ class Repl:
                 event.app.exit()
             else:
                 self.last_ctrl_c = time.monotonic()
-
-        @kb.add("c-o")
-        def _(event):
-            ui.show_thinking()  # 上一次的完整思考内容
 
         @kb.add("c-d")
         def _(event):
@@ -488,6 +498,7 @@ class Repl:
             return False
         self.last_ctrl_c = 0
         self.show_welcome = False
+        self.transcript.top = None
         # 有些终端拖入文件只会逐字键入绝对路径，不带 bracketed paste 事件。
         path = image_path(text, self.agent.cwd)
         if path:
@@ -516,7 +527,7 @@ class Repl:
             if not isinstance(msg.content, str):
                 ui.error("斜杠命令不接受图片")
                 return True
-            ui.user(msg.preview)
+            ui.user(msg.preview, msg.content)
             try:
                 run_command(self.agent, msg.content.strip())
             except SystemExit:
@@ -537,7 +548,7 @@ class Repl:
             ready = [msg for mode, msg in self.pending if mode == "steer"]
             self.pending[:] = [item for item in self.pending if item[0] != "steer"]
         for msg in ready:
-            ui.user(msg.preview)
+            ui.user(msg.preview, msg.content)
         return [msg.content for msg in ready]
 
     def start_task(self, msg, mode="steer"):
@@ -558,7 +569,7 @@ class Repl:
         try:
             while True:
                 if msg is not None:
-                    ui.user(msg.preview)
+                    ui.user(msg.preview, msg.content)
                 ok = self.run_rounds(msg.content if msg is not None else None)
                 with self.start_lock:
                     if not ok or self.interrupted or not self.pending:
@@ -649,6 +660,7 @@ class Repl:
             ui.console.print(Text(f"\n{' ' * ui.INDENT}{question} [y/N]", f"bold {ui.ORANGE}"))
             done, box = threading.Event(), {}
             pending = (done, box)
+            self.transcript.top = None
             self.pending_ask = pending
             self.app.invalidate()
             try:
@@ -667,5 +679,10 @@ class Repl:
 
     def run(self):
         threading.Thread(target=self.watch, daemon=True, name="subagent-watch").start()
-        with patch_stdout(raw=True):
-            self.app.run()
+        original = ui.console
+        ui.console = self.transcript
+        try:
+            with patch_stdout(raw=True):
+                self.app.run()
+        finally:
+            ui.console = original

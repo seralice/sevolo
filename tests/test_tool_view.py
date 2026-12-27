@@ -6,6 +6,7 @@ from unittest.mock import patch
 from rich.cells import cell_len
 
 from sevolo import ui
+from sevolo.transcript import Transcript
 from sevolo.tool_view import Entry, ToolView
 
 
@@ -27,36 +28,54 @@ class ToolViewTests(unittest.TestCase):
         self.assertIn("另有 1 行", summary)
         self.assertIn("first", failed.output)
 
-    @patch.object(ui.console, "print")
-    def test_overlapping_calls_and_eviction(self, _):
-        view = ToolView()
-        a = view.begin("bash", {}, "worker", "first")
-        view.toggle()
-        b = view.begin("search", {"query": "x"}, "", "search")
-        view.end(b, "second")
-        self.assertIn("运行中", view.render(80, 24)[0][1])
-        view.end(a, "exit=0\none")
-        self.assertIn("one", str(view.render(80, 24)))
-        self.assertIn("[worker]", str(view.render(80, 24)))
-        view.move(1)
-        self.assertIn("second", str(view.render(80, 24)))
-        for n in range(52):
-            view.begin("bash", {}, "", str(n))
-        view.render(80, 24)
-        self.assertEqual(view.selected, view.entries[0].number)
-        self.assertEqual(len(view.entries), 50)
-        view.clear()
-        self.assertIsNone(view.selected)
-        self.assertFalse(view.render(80, 24))
+    def render(self, log, width=80, height=100):
+        content = log.create_content(width, height)
+        return ["".join(value for _, value in content.get_line(i)) for i in range(content.line_count)]
 
-    @patch.object(ui.console, "print")
-    def test_narrow_and_untrusted_output(self, _):
+    def test_overlapping_calls_and_eviction(self):
+        log = Transcript(None)
         view = ToolView()
-        item = view.begin("bash", {}, "", "命令" * 20)
-        view.end(item, "exit=0\n\x1b[31m红色\x1b[0m\x07\n" + "测试" * 50)
-        view.toggle()
-        self.assertIn("红色", view.entries[-1].output)
-        self.assertNotRegex(view.entries[-1].output, re.compile(r"[\x07\x1b]"))
-        for width in (24, 40, 82):
-            lines = view.render(width, 24)
-            self.assertTrue(all(cell_len(value.lstrip("\n")) <= width for _, value in lines))
+        with patch.object(ui, "console", log):
+            a = view.begin("bash", {}, "worker", "first")
+            b = view.begin("search", {"query": "x"}, "", "search")
+            view.end(b, "second")
+            view.end(a, "exit=0\none")
+            log.expanded = True
+            text = "\n".join(self.render(log))
+            for part in ("#1", "first", "one", "[worker]", "second", "query"):
+                self.assertIn(part, text)
+            for n in range(log.blocks.maxlen + 1):
+                log.print(ui.Text(str(n)))
+            self.assertEqual(len(log.blocks), log.blocks.maxlen)
+            view.clear()
+            self.assertFalse(log.blocks)
+
+    def test_narrow_and_untrusted_output(self):
+        log = Transcript(None)
+        with patch.object(ui, "console", log):
+            view = ToolView()
+            item = view.begin("bash", {}, "", "命令" * 20)
+            view.end(item, "exit=0\n\x1b[31m红色\x1b[0m\x07\n" + "测试" * 50)
+            log.expanded = True
+            for width in (24, 40, 82):
+                rows = self.render(log, width)
+                self.assertIn("红色", "".join(rows))
+                self.assertNotRegex("".join(rows), re.compile(r"[\x07\x1b]"))
+                self.assertTrue(all(cell_len(row) <= width for row in rows))
+
+    def test_live_and_finished_preview(self):
+        stream = ui.Stream()
+        log = Transcript(stream)
+        with patch.object(ui, "console", log):
+            ui.user("[Paste]", "完整粘贴")
+            stream.reasoning("开头\n" + "中间" * 60)
+            stream.reasoning("最新内容")
+            rows = [line for line in self.render(log, 32) if line.strip()]
+            self.assertIn("最新内容", rows[-1])
+            self.assertNotIn("开头", str(rows))
+            log.expanded = True
+            for _ in range(2):
+                text = "".join(self.render(log, 32))
+                for part in ("开头", "最新内容", "完整粘贴"):
+                    self.assertIn(part, text)
+                stream.end()

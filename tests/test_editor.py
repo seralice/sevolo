@@ -176,27 +176,52 @@ class InputTests(unittest.IsolatedAsyncioTestCase):
             await self.until(lambda: interrupt.called)
             interrupt.assert_called_once()
 
-    async def test_tool_panel_keys_preserve_draft(self):
+    async def test_global_preview_preserves_draft(self):
         view = self.repl.tools
-        with patch.object(ui.console, "print"):
+        log = self.repl.transcript
+        with patch.object(ui, "console", log):
             first = view.begin("bash", {}, "", "echo hello")
             view.end(first, "exit=0\nhello")
             second = view.begin("bash", {}, "", "seq 50")
             view.end(second, "exit=1\n" + "\n".join(map(str, range(50))))
-        self.pipe.send_text("draft\x1bOQ")
-        await self.until(lambda: view.selected == second.number)
-        self.assertIn("exit=1", self.repl.tool_details()[0][1])
+        await self.send("draft", "draft")
+        self.pipe.send_text("\x0f")
+        await self.until(lambda: log.expanded and log.limit > 0)
+        self.pipe.send_text("ignored\r\x1b[5~")
+        await self.until(lambda: log.top is not None)
+        self.assertTrue(self.repl.app.layout.has_focus(self.repl.history_window))
         self.pipe.send_text("\x1b[6~")
-        await self.until(lambda: view.offset > 0)
-        self.pipe.send_text("\x1b[5~")
-        await self.until(lambda: view.offset == 0)
-        self.pipe.send_text("\x1bOR")
-        await self.until(lambda: view.selected == first.number)
-        self.pipe.send_text("\x1bOS")
-        await self.until(lambda: view.selected == second.number)
-        self.pipe.send_text("\x1bt")
-        await self.until(lambda: view.selected is None)
+        await self.until(lambda: log.top is None)
+        self.pipe.send_text("\x0f")
+        await self.until(lambda: not log.expanded)
         self.assertEqual(self.repl.buffer.text, "draft")
+        self.assertTrue(self.repl.app.layout.has_focus(self.repl.input_row))
+
+    async def test_scroll_hides_input_until_bottom_or_typing(self):
+        from prompt_toolkit.mouse_events import MouseEventType
+        from types import SimpleNamespace
+
+        log = self.repl.transcript
+        self.repl.show_welcome = False
+        for i in range(70):
+            log.print(ui.Text(f"line {i}"))
+        await self.send("draft", "draft")
+        await self.until(lambda: log.limit > 0)
+
+        def visible():
+            return self.repl.input_row in self.repl.app.renderer.last_rendered_screen.visible_windows
+
+        async def wheel(kind):
+            log.mouse_handler(SimpleNamespace(event_type=kind))
+            self.repl.app.invalidate()
+            await self.until(lambda: visible() == (kind == MouseEventType.SCROLL_DOWN))
+
+        await wheel(MouseEventType.SCROLL_UP)
+        await wheel(MouseEventType.SCROLL_DOWN)
+        await wheel(MouseEventType.SCROLL_UP)
+        await self.send("x", "draftx")
+        await self.until(visible)
+        self.assertIsNone(log.top)
 
     async def test_continuous_input_rail(self):
         self.repl.show_welcome = False
