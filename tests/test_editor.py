@@ -3,7 +3,7 @@ import base64
 import tempfile
 import threading
 import unittest
-from contextlib import ExitStack
+from contextlib import AsyncExitStack
 from pathlib import Path
 from unittest.mock import patch
 
@@ -51,8 +51,9 @@ class EditorTests(unittest.TestCase):
 
 class InputTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        stack = ExitStack()
-        self.addCleanup(stack.close)
+        # Python 3.10 runs synchronous cleanup outside the prompt_toolkit session context.
+        stack = AsyncExitStack()
+        self.addAsyncCleanup(stack.aclose)
         root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         stack.enter_context(patch("sevolo.repl.HOME_DIR", root))
         stack.enter_context(patch("sevolo.agent.make_provider"))
