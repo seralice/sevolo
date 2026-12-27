@@ -1,6 +1,6 @@
 """斜杠命令：以 / 开头的输入不发给模型，由这里处理。每个命令是一个函数 fn(agent, arg)，arg 是命令后面的文字。"""
 from sevolo import session as session_store
-from sevolo import snapshot, toolbox, ui
+from sevolo import handbook, snapshot, toolbox, ui
 from sevolo.subagents import RUNNING, WAITING
 from sevolo.prompt import build_system_prompt
 from sevolo.providers import EFFORTS, PROVIDERS
@@ -41,7 +41,18 @@ def cmd_tools(agent, arg):
 
 
 def cmd_system(agent, arg):
-    ui.plain(build_system_prompt(agent.cwd))
+    ui.plain(build_system_prompt(agent.cwd, agent))
+
+
+def cmd_guide(agent, arg):
+    if not arg:
+        for name, description in handbook.GUIDES.items():
+            ui.plain(f"/guide {name}  {description}")
+        return
+    try:
+        ui.plain(handbook.read(arg))
+    except (ValueError, OSError) as exc:
+        ui.error(str(exc))
 
 
 def cmd_think(agent, arg):
@@ -304,6 +315,7 @@ COMMANDS = {
     "/clear": (cmd_clear, "新开一个会话，旧会话保留可用 /resume 找回"),
     "/session": (cmd_session, "当前会话的 id、路径和消息数"),
     "/resume": (cmd_resume, "列出或恢复之前的会话：/resume <序号|id>"),
+    "/guide": (cmd_guide, "查看开发手册目录或 /guide verification"),
     "/system": (cmd_system, "查看当前的系统提示词"),
     "/tools": (cmd_tools, "查看或迁移工具 · /tools global|project 文件名"),
     "/check": (cmd_check, "离线检查启动、模型工具调用与 Bash"),

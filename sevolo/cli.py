@@ -18,6 +18,7 @@ def run_one(agent, task):
     before, start = dict(agent.usage), time.monotonic()
     if GUARD is not None:
         GUARD.task_started()
+        agent.snapshot_ready = bool(GUARD.before)
     try:
         answer = agent.run_task(task)
         if task is not None:

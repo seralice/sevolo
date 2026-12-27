@@ -47,7 +47,9 @@ def kill_tree(p):
 def run_bash(command, cwd):
     p = subprocess.Popen([BASH, "-c", command], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                          text=True, encoding="utf-8", errors="replace")
-    deadline = time.monotonic() + TIMEOUT
+    # The full source check has a 30 s probe and up to 300 s of regression tests.
+    timeout = 360 if command.rstrip().endswith(" -m sevolo --verify-self") else TIMEOUT
+    deadline = time.monotonic() + timeout
     try:
         # 每 0.1 秒回到 Python 一次，Ctrl+C 塞进来的 KeyboardInterrupt 才能马上生效（一直阻塞在 C 里会等到命令结束）
         while True:
@@ -58,7 +60,7 @@ def run_bash(command, cwd):
                 if time.monotonic() > deadline:
                     kill_tree(p)
                     p.communicate()
-                    return f"命令超过 {TIMEOUT} 秒未结束，已终止"
+                    return f"命令超过 {timeout} 秒未结束，已终止"
     except BaseException:
         kill_tree(p)  # 被中断时把命令也杀掉，不留在后台继续跑
         raise

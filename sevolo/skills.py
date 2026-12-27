@@ -56,8 +56,8 @@ def format_skills(cwd):
     skills = load_skills(cwd)
     if not skills:
         return ""
-    lines = ["# 技能（Skills）",
-             "下面每个 skill 的正文没有加载进上下文。任务和某个 skill 的描述相符时，先用 bash 读取它的 SKILL.md，再按里面的要求做。"]
+    lines = ["# Skills",
+             "Only descriptions are loaded. Read a matching SKILL.md with Bash before using the skill."]
     for s in skills.values():
-        lines.append(f"- {s['name']}：{s['description']}\n  路径：{s['path']}")
+        lines.append(f"- {s['name']}：{s['description']}\n  Path: {s['path']}")
     return "\n".join(lines)

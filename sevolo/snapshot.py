@@ -36,10 +36,16 @@ IGNORE = shutil.ignore_patterns("__pycache__", "*.pyc", ".pytest_cache")
 
 # ---------- 快照 ----------
 
-def _digest(folder):
+def _managed(folder, guides=True):
+    yield from sorted(folder.rglob("*.py"))
+    if guides:
+        yield from sorted((folder / "knowledge").glob("*.md"))
+
+
+def _digest(folder, guides=True):
     """目录内容指纹：用来判断"源码变没变"，一样就没必要再存一份。"""
     h = hashlib.sha256()
-    for f in sorted(folder.rglob("*.py")):
+    for f in _managed(folder, guides):
         h.update(f.relative_to(folder).as_posix().encode())
         h.update(f.read_bytes())
     return h.hexdigest()
@@ -53,7 +59,7 @@ def create(tag="task"):
     path = STORE / sid
     shutil.copytree(PKG_DIR, path / "sevolo", ignore=IGNORE)
     meta = {"root": str(REPO_DIR), "id": sid, "tag": tag, "digest": digest, "created": time.strftime("%Y-%m-%d %H:%M:%S"),
-            "files": len(list((path / "sevolo").rglob("*.py")))}
+            "guides": True, "files": len(list(_managed(path / "sevolo")))}
     (path / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
     _prune(keep=sid)
     return meta
@@ -78,20 +84,24 @@ def verified_source(sid):
     meta = json.loads((src.parent / "meta.json").read_text(encoding="utf-8"))
     if meta.get("root", str(REPO_DIR)) != str(REPO_DIR):
         raise ValueError("快照来自另一个安装目录")
+    if not meta.get("guides") and any((src / "knowledge").glob("*.md")):
+        raise ValueError("旧快照包含未校验的开发手册")
     if _digest(src) != meta["digest"]:
         raise ValueError("快照内容不完整，取消恢复")
     return src
 
 
 def restore(sid):
-    """恢复包内 Python 文件，清除不再属于快照的源码和旧字节码。"""
+    """恢复包内 Python 文件和已纳入快照的手册，清除不再属于快照的源码和旧字节码。"""
     src = verified_source(sid)
-    known = {p.relative_to(src) for p in src.rglob("*.py")}
+    # Legacy snapshots did not own Markdown, so leave current guides untouched.
+    guides = json.loads((src.parent / "meta.json").read_text(encoding="utf-8")).get("guides", False)
+    known = {p.relative_to(src) for p in _managed(src, guides)}
     for rel in known:
         dst = PKG_DIR / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src / rel, dst)
-    for f in PKG_DIR.rglob("*.py"):
+    for f in _managed(PKG_DIR, guides):
         if f.relative_to(PKG_DIR) not in known:
             f.unlink()
     for f in PKG_DIR.rglob("__pycache__/*.pyc"):
@@ -141,6 +151,20 @@ def mark_good():
 
 # ---------- 自检 ----------
 
+def _check_env(tmp, live=False):
+    env = {k: v for k, v in os.environ.items()
+           if not k.upper().startswith(("SEVOLO_", "OPENAI_", "ANTHROPIC_"))
+           and k.upper() not in ("BASH_ENV", "ENV")}
+    if not live:
+        env["NO_PROXY"] = "*"
+        env["no_proxy"] = "*"
+    if os.getenv("SEVOLO_BASH"):
+        env["SEVOLO_BASH"] = os.environ["SEVOLO_BASH"]
+    env.pop("PYTHONPATH", None)
+    env.update(HOME=tmp, USERPROFILE=tmp, PYTHONIOENCODING="utf-8")
+    return env
+
+
 def self_check(timeout=30, *, live=False, root=REPO_DIR):
     """隔离用户目录和字节码缓存。只有手动 --live 才读取真实模型设置。"""
     try:
@@ -152,18 +176,10 @@ def self_check(timeout=30, *, live=False, root=REPO_DIR):
                 return False, "未配置模型 API key"
             settings = {k: config[k] for k in DEFAULTS}
         with tempfile.TemporaryDirectory(prefix="sevolo-check-") as tmp:
-            env = {k: v for k, v in os.environ.items()
-                   if not k.upper().startswith(("SEVOLO_", "OPENAI_", "ANTHROPIC_"))
-                   and k.upper() not in ("BASH_ENV", "ENV")}
-            if not live:
-                env["NO_PROXY"] = "*"
-                env["no_proxy"] = "*"
-            if os.getenv("SEVOLO_BASH"):
-                env["SEVOLO_BASH"] = os.environ["SEVOLO_BASH"]
-            env.update(HOME=tmp, USERPROFILE=tmp, PYTHONIOENCODING="utf-8")
-            # 使用无缓存副本，避免同一秒内等长改写命中旧 .pyc。
+            env = _check_env(tmp, live)
             if not (root / "sevolo" / "__init__.py").is_file():
                 return False, "缺少 sevolo/__init__.py"
+            # 使用无缓存副本，避免同一秒内等长改写命中旧 .pyc。
             work = Path(tmp) / "work"
             work.mkdir()
             shutil.copytree(root / "sevolo", Path(tmp) / "sevolo", ignore=IGNORE)
@@ -184,6 +200,36 @@ def self_check(timeout=30, *, live=False, root=REPO_DIR):
     if live:
         return False, "在线验证失败，检查模型连接、工具调用支持和返回格式。源码未回滚。"
     return False, (result.stdout + result.stderr).strip()[-1600:] or "自检进程异常退出"
+
+
+def verify_self(root=REPO_DIR, timeout=300):
+    """Explicit source-tree checks only. Never run a workspace test suite on ordinary startup."""
+    if not (root / "pyproject.toml").is_file() or not any((root / "tests").glob("test*.py")):
+        return False, "需要包含 pyproject.toml 和 tests 的 Sevolo 源码目录，请在源码根目录运行。"
+    try:
+        with tempfile.TemporaryDirectory(prefix="sevolo-verify-") as tmp:
+            copy = Path(tmp) / "source"
+            copy.mkdir()
+            for name in ("sevolo", "tests"):
+                shutil.copytree(root / name, copy / name, ignore=IGNORE)
+            for name in ("pyproject.toml", "rescue.py", "AGENTS.md"):
+                if (root / name).is_file():
+                    shutil.copy2(root / name, copy / name)
+            ok, detail = self_check(root=copy)
+            if not ok:
+                return False, "离线自检失败\n" + detail
+            result = subprocess.run(
+                [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-v"],
+                cwd=copy, env=_check_env(tmp), stdin=subprocess.DEVNULL,
+                capture_output=True, encoding="utf-8", errors="replace", timeout=timeout)
+            log = (result.stdout + result.stderr).strip()
+            if result.returncode or "Ran 0 tests" in log:
+                return False, detail + "\n回归测试失败\n" + log[-3000:]
+            return True, detail + "\n" + "\n".join(log.splitlines()[-3:])
+    except subprocess.TimeoutExpired:
+        return False, "回归测试超时"
+    except OSError as exc:
+        return False, str(exc)
 
 
 def recover(sid):

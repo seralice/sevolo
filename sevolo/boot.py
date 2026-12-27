@@ -27,6 +27,13 @@ def main():
     args = sys.argv[1:]
     from sevolo import snapshot
 
+    if args[:1] == ["--verify-self"]:
+        if len(args) != 1:
+            raise SystemExit("用法：python -m sevolo --verify-self")
+        ok, detail = snapshot.verify_self()
+        print(detail)
+        raise SystemExit(0 if ok else 1)
+
     if args[:1] == ["--self-check"]:
         if args[1:] not in ([], ["--live"]):
             raise SystemExit("用法：sevolo --self-check [--live]")

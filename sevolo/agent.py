@@ -246,7 +246,7 @@ class Agent:
     def build_system(self):
         """系统提示词 = 基础提示词 → before_agent_start 钩子 → 模式说明 → 子 Agent 的角色说明。
         模式说明在钩子之后拼，这样扩展改提示词不会把模式说明冲掉。"""
-        system = build_system_prompt(self.cwd)
+        system = build_system_prompt(self.cwd, self)
         if not self.no_hooks:
             system = self.emit("before_agent_start", system)
         sections = []

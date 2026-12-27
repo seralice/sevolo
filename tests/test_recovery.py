@@ -123,3 +123,37 @@ if guard.task_finished():
             for _ in range(5):
                 snapshot.create()
             self.assertTrue((store / sid / "sevolo" / "agent.py").is_file())
+
+    def test_guide_damage_triggers_guard_and_restores(self):
+        guide = self.pkg / "knowledge" / "verification.md"
+        original = guide.read_bytes()
+        code = """
+from sevolo import snapshot, ui
+guard = snapshot.Guard(ui)
+guard.task_started()
+(snapshot.PKG_DIR / "knowledge" / "verification.md").unlink()
+if guard.task_finished():
+    raise SystemExit(1)
+"""
+        subprocess.run([sys.executable, "-c", code], cwd=self.root, env=self.env,
+                       capture_output=True, check=True, timeout=90)
+        self.assertEqual(guide.read_bytes(), original)
+
+    def test_unimported_module_syntax_error(self):
+        (self.pkg / "unused.py").write_text("def broken(")
+        self.assertIn("unused.py", self.launch("--self-check", success=False))
+
+    def test_legacy_python_only_snapshot(self):
+        store = self.root / "store"
+        with patch.multiple(snapshot, STORE=store, GOOD=store / "last_good.json", PKG_DIR=self.pkg):
+            shutil.rmtree(self.pkg / "knowledge")
+            sid = snapshot.create()["id"]
+            path = store / sid / "meta.json"
+            meta = json.loads(path.read_text(encoding="utf-8"))
+            meta.pop("guides")
+            path.write_text(json.dumps(meta), encoding="utf-8")
+            (self.pkg / "knowledge").mkdir()
+            guide = self.pkg / "knowledge" / "local.md"
+            guide.write_text("keep")
+            snapshot.restore(sid)
+            self.assertEqual(guide.read_text(), "keep")

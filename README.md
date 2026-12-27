@@ -14,6 +14,7 @@ Sevolo 是一个用 Python 编写的命令行编程助手。它只内置 `bash`�
 | `/tools` | 分组列出工具、路径与数量 |
 | `/tools global report.sh` | 从当前项目移到全局，迁移前请确认脚本不含私有信息 |
 | `/tools project report.sh` | 从全局移入当前项目，其他项目将不再看到它 |
+| `/guide` | 列出开发手册，输入 `/guide verification` 查看验证步骤 |
 | `/check` | 用新进程对磁盘上的源码做离线自检 |
 
 迁移命令提供方向和文件名补全，支持带空格的单个文件名（直接输入，无需加引号）。不会执行脚本或覆盖已有文件。下一次提问时工具清单更新。
@@ -30,7 +31,7 @@ agent.py                agent loop + 事件总线 + 扩展加载 + 工具分发�
       ├── providers.py  内部消息格式 ↔ OpenAI Chat / OpenAI Responses / Anthropic Messages
       ├── bash.py       唯一的内置工具：Git Bash / bash，可中断，超时后结束整个进程树
       ├── mcp.py        零依赖的 MCP 客户端（JSON-RPC 2.0 over Stdio）
-      ├── prompt.py     系统提示词：环境、已有工具、技能清单、扩展写法、当前目录的 AGENTS.md / CLAUDE.md
+      ├── prompt.py     系统提示词：环境、已有工具、技能清单、开发手册索引、当前目录的 AGENTS.md / CLAUDE.md
       ├── skills.py     读取 ~/.sevolo/skills 和 .sevolo/skills 下的 SKILL.md（只解析 frontmatter）
       ├── extensions/   内置扩展：危险命令确认、长输出截断、上下文压缩
       ├── plan.py       计划模式的命令白名单检查
@@ -144,7 +145,7 @@ MCP Server 写在 `~/.sevolo/config.json` 里（仓库自带一个示范 Server�
 }
 ```
 
-交互模式下的命令：`/help`、`/check`、`/tools`、`/model`、`/api`、`/effort`、`/usage`、`/clear`、`/session`、`/resume`、`/system`、`/plan`、`/swarm`、`/agents`、`/agent`、`/back`、`/send`、`/kill`、`/snapshot`、`/rollback`、`/exit`。
+交互模式下的命令：`/help`、`/guide`、`/check`、`/tools`、`/model`、`/api`、`/effort`、`/usage`、`/clear`、`/session`、`/resume`、`/system`、`/plan`、`/swarm`、`/agents`、`/agent`、`/back`、`/send`、`/kill`、`/snapshot`、`/rollback`、`/exit`。
 
 ### 终端操作
 
@@ -183,9 +184,24 @@ MCP Server 写在 `~/.sevolo/config.json` 里（仓库自带一个示范 Server�
 - `/kill <名字|all>` 强制终止。Ctrl+C 只中断主任务，后台子 Agent 继续跑完再汇报
 - 无人值守（单任务 / 管道）自动用前台模式：阻塞等完，把汇报拼成看板返回
 
+### 开发手册与自我修改
+
+核心提示词和内置开发手册使用英文，默认用用户的语言回复。`/system` 展示基础提示词和当前运行环境。它区分当前工作目录、实际导入的 Sevolo 包、解释器和任务快照状态。分支使用交互界面最近一次观测的结果，写入前仍需核对目标仓库。
+
+每次请求只在基础提示词中列出手册索引和读取命令。模型按需通过 Bash 读取单篇，用户也可用 `/guide` 在本地查看。手册随 wheel 发布。
+
+| 命令 | 内容 |
+| --- | --- |
+| `/guide architecture` | 源码地图与模块边界 |
+| `/guide self-development` | 确认修改目标、保留已有改动、建立验证基线 |
+| `/guide tool-development` | 选择工具、技能或扩展，判断项目和全局作用域 |
+| `/guide verification` | 验证分级、失败处理和独立恢复 |
+
+修改受信任的源码仓库时，先用当前解释器在目标根目录运行 `python -m sevolo --self-check`，再复现问题、修改并执行针对性测试。完成后运行 `python -m sevolo --verify-self`。它将包、测试及必要的项目文件复制到临时目录，执行离线自检和 unittest 回归。需要源码仓库且会以当前用户权限执行测试。单独执行验证命令不会覆盖源文件或更新已验证快照。模型按提示选择手册和测试，运行时不会强制每轮跑全套测试。手动回归失败本身不会触发自动回滚。
+
 ### 自举自救
 
-启动时、任务修改了包内 Python 源码后，自动运行离线检查。新进程使用临时用户目录、无缓存源码副本和单任务 CLI 入口，通过 OpenAI Chat 适配器发起两轮请求。SDK 网络调用由本地模拟响应替代。第一轮请求 Bash 读取临时文件中的随机串，第二轮核对工具调用 ID、退出码、回填内容和最终回答。自动检查不消耗模型额度。
+启动时、任务修改了包内 Python 源码或内置手册后，自动检查语法、手册可读性与离线调用链。新进程使用临时用户目录、无缓存源码副本和单任务 CLI 入口，通过 OpenAI Chat 适配器发起两轮请求。SDK 网络调用由本地模拟响应替代。第一轮请求 Bash 读取临时文件中的随机串，第二轮核对工具调用 ID、退出码、回填内容和最终回答。自动检查不消耗模型额度。
 
 任务后检查失败，先试跑任务前快照。启动失败则试跑上一次已验证快照。旧版本也失败时保留当前文件，避免因缺少 Bash 或依赖而误回滚。恢复后再运行一次检查。最近一次通过验证的快照会在清理时保留。启动恢复前另外备份当前源码。
 
@@ -201,7 +217,7 @@ python -m unittest discover -s tests -v
 
 在线验证只允许一次固定的 `cat probe.txt` 调用，使用临时目录，不加载用户工具、MCP、项目指令或第三方扩展。检查覆盖单任务模式，未覆盖交互式流式输出。自动检查仅验证 Chat 协议，其他协议可用在线模式验证。临时目录不提供操作系统沙箱。
 
-救援脚本依赖本安装目录在此版本正常启动后留下的已验证快照。恢复只覆盖 `sevolo/` 包内的 Python 源码，可能移除快照之后新增的 Python 文件。它无法修复解释器、依赖、用户配置或损坏的快照。恢复后重启进程使用新源码。
+救援脚本依赖本安装目录在此版本正常启动后留下的已验证快照。恢复覆盖 `sevolo/` 包内的 Python 源码和 `sevolo/knowledge/*.md`，可能移除快照之后新增的同类文件。旧版纯 Python 快照不改动手册。它无法修复解释器、依赖、用户配置或损坏的快照。恢复后重启进程使用新源码。
 
 ### 流式输出与思考折叠
 

@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from sevolo import cli, repl, snapshot, ui  # 导入交互入口，捕捉其依赖加载失败
+from sevolo import cli, handbook, repl, snapshot, ui  # 导入交互入口，捕捉其依赖加载失败
 from sevolo.agent import Agent
 
 COMMAND = "cat probe.txt"
@@ -34,6 +34,11 @@ def offline_reply(**request):
 
 
 def run():
+    # Check even modules that are imported only on an uncommon branch.
+    for source in snapshot.PKG_DIR.rglob("*.py"):
+        compile(source.read_bytes(), str(source), "exec")
+    for name in handbook.GUIDES:
+        handbook.read(name)
     config = json.load(sys.stdin)
     live = config is not None
     if live:
