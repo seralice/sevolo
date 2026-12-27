@@ -42,6 +42,25 @@ def require(ok, failure):
         sys.exit(1)
 
 
+def tested(messages):
+    """Accept equivalent unittest invocations, including quoted glob patterns."""
+    commands = {}
+    for message in messages:
+        for call in message.get("tool_calls", []):
+            fn = call["function"]
+            if fn["name"] == "bash":
+                commands[call["id"]] = json.loads(fn["arguments"]).get("command", "")
+        command = commands.get(message.get("tool_call_id"), "")
+        if "unittest" not in command:
+            continue
+        result = message["content"]
+        if ("test_memory_stats" in command or "test_memory_stats" in result) and (
+                result.startswith("exit=0\n") and re.search(r"Ran [1-9]\d* tests? ", result)
+                and re.search(r"^OK\b", result, re.M)):
+            return True
+    return False
+
+
 class Chat(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         if self.path != "/v1/chat/completions" or self.server.phase == "closed":
@@ -58,16 +77,8 @@ class Chat(http.server.BaseHTTPRequestHandler):
             send(stage="recall-injected")
             req = {"messages": messages}
         else:
-            ids = set()
-            for message in messages:
-                for call in message.get("tool_calls", []):
-                    fn = call["function"]
-                    if fn["name"] == "bash" and json.loads(fn["arguments"]).get("command", "").strip() == CHECK:
-                        ids.add(call["id"])
-                if message.get("tool_call_id") in ids:
-                    result = message["content"]
-                    if result.startswith("exit=0") and re.search(r"Ran [1-9]\d* tests? ", result):
-                        self.server.tested = True
+            if tested(messages):
+                self.server.tested = True
         send(request=req)
         data = sys.stdin.buffer.readline()
         if recall:
@@ -124,9 +135,7 @@ Memory: memory-stats | （实现及验证经验） 校验串 {server.marker}"""
     dev = execute(PYTHON, "-c", DEV, task, timeout=800)
     server.phase = "closed"
     require(dev.returncode == 0, "no-proposal" if dev.returncode == 2 else "failed-task")
-    require(server.tested, "test-failed")
-    send(stage="test-executed")
-    require((repo / TEST).is_file(), "test-failed")
+    require((repo / TEST).is_file(), "missing-test")
     git("add", "-N", TEST)
     allowed = {TEST, "sevolo/commands.py"}
     changed = execute("git", "diff", "--name-only", baseline).stdout.splitlines()
@@ -137,6 +146,11 @@ Memory: memory-stats | （实现及验证经验） 校验串 {server.marker}"""
     send(stage="test-added")
     patch = execute("git", "diff", baseline).stdout
     require(server.marker not in patch, "unexpected-change")
+    send(patch=patch)
+    focused = execute(PYTHON, *CHECK.split()[1:])
+    require(focused.returncode == 0 and re.search(r"Ran [1-9]\d* tests? ", focused.stderr), "test-failed")
+    require(server.tested, "missing-tool-evidence")
+    send(stage="test-executed")
     note = repo / ".sevolo/memory/project/memory-stats.md"
     require(note.is_file() and not note.is_symlink(), "save-failed")
     server.lesson = note.read_text().strip()
@@ -161,7 +175,6 @@ Memory: memory-stats | （实现及验证经验） 校验串 {server.marker}"""
     require(server.recalled and fresh.returncode == 0 and server.marker in fresh.stdout, "recall-failed")
     require(execute("git", "diff", baseline).stdout == patch, "unexpected-change")
     send(stage="recalled")
-    send(patch=patch)
 
 
 if __name__ == "__main__":

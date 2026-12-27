@@ -19,6 +19,6 @@ project memory and runs the full offline verification. New CLI processes
 check counts and explicit topic recall with a random marker. Acceptance is
 automated for this experiment only. Nothing writes to real user memory.
 
-A successful run uploads candidate.diff for two days. Review both code and
+Once the changed-file checks pass, candidate.diff is retained for two days, even if later checks fail. Review both code and
 tests manually. The experiment measures behavior, not resistance to malicious
 generated code. The worker and the generated program share a container.

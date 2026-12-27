@@ -14,7 +14,7 @@ STAGES = {
     "baseline", "modified", "test-added", "test-executed", "verified", "saved",
     "restarted", "stats-empty", "stats-populated", "recall-injected", "recalled",
 }
-STOPS = {"unexpected-change", "no-call", "no-proposal", "failed-task", "test-failed",
+STOPS = {"unexpected-change", "missing-test", "missing-tool-evidence", "no-proposal", "failed-task", "test-failed",
          "verify-failed", "stats-failed", "save-failed", "recall-failed", "baseline-failed"}
 
 

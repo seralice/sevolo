@@ -16,7 +16,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: python3 -m unittest discover -s eval/self_evolution
+      - name: Validate gateway and tool evidence
+        run: python3 -m unittest discover -s eval/self_evolution
       - run: docker build -t sevolo-live:local -f eval/self_evolution/Dockerfile .
       - name: Run bounded Chat Completions experiment
         env:
