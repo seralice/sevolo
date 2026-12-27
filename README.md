@@ -106,7 +106,23 @@ Ctrl+C 通过向工作线程注入 `KeyboardInterrupt` 实现，但线程阻塞�
 
 ## 安装与运行
 
-需要 Python 3.10+ 和 Bash。Windows 上请安装 Git Bash。建议在独立虚拟环境中，从仓库根目录以可编辑模式安装，方便 Sevolo 修改和验证自己的源码。
+需要 Python 3.10+ 和 Bash。Windows 上请安装 Git Bash。
+
+### 安装命令行工具
+
+v0.2.0 发布到 PyPI 后，可任选一种方式安装：
+
+```bash
+uv tool install sevolo
+pipx install sevolo
+python -m pip install sevolo  # 在虚拟环境内执行
+```
+
+也可用 `uvx sevolo --self-check` 临时体验。安装后运行 `sevolo --version` 查看版本，按下文配置模型后运行 `sevolo`。用 uv 安装的工具可通过 `uv tool upgrade sevolo` 升级。
+
+### 从源码开发
+
+需要修改自身源码或运行完整回归时，建议在独立虚拟环境中，从仓库根目录以可编辑模式安装。
 
 ```bash
 python -m pip install -e .
