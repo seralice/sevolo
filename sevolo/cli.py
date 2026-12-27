@@ -7,7 +7,7 @@ from sevolo import session as session_store
 from sevolo import memory, snapshot, ui
 from sevolo.agent import MAX_STEPS, Agent
 from sevolo.commands import run_command
-from sevolo.config import HOME_DIR, load_config
+from sevolo.config import ConfigError, HOME_DIR, load_config
 
 GUARD = None  # main() 里建：任务前拍快照，任务后自检，改坏了自动回滚
 
@@ -45,9 +45,17 @@ def run_one(agent, task):
 
 
 def main():
-    config = load_config()
+    try:
+        config = load_config()
+    except ConfigError as exc:
+        sys.exit(str(exc))
+    if not config["api_key"] and len(sys.argv) == 1 and sys.stdin.isatty() and sys.stderr.isatty():
+        from sevolo.setup import wizard
+        config = wizard()
+        if config is None:
+            return
     if not config["api_key"]:
-        sys.exit(f"没有配置 API key：设置环境变量 SEVOLO_API_KEY，或写进 {HOME_DIR / 'config.json'}")
+        sys.exit("没有配置 API key：运行 sevolo init，或设置环境变量 SEVOLO_API_KEY")
     for d in ["tools", "extensions"]:
         (HOME_DIR / d).mkdir(parents=True, exist_ok=True)
 

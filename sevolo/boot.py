@@ -5,6 +5,8 @@
 （snapshot 是延迟导入的），所以只要 boot.py 自己没坏，就总有一次自救的机会。
 
     sevolo                 正常启动（启动前自检，失败自动回滚）
+    sevolo init            交互配置向导
+    sevolo doctor          离线诊断
     sevolo --self-check    离线自检，追加 --live 使用真实模型
     sevolo --rollback      列出快照
     sevolo --rollback <id> 恢复指定快照，然后退出
@@ -30,10 +32,18 @@ def main():
         print(f"sevolo {__version__}")
         return
     if args in (["--help"], ["-h"]):
-        print("用法：sevolo [任务] | --version | --self-check [--live] | --verify-self")
+        print("用法：sevolo [任务] | init | doctor | --version | --self-check [--live] | --verify-self")
         print("恢复：sevolo --rollback [快照 ID] | --no-recover")
         print("交互模式输入 /help 查看命令。--live 会调用真实模型，可能计费。")
         return
+
+    if args[:1] in (["init"], ["doctor"]):
+        if len(args) != 1:
+            raise SystemExit(f"用法：sevolo {args[0]}")
+        from sevolo import setup
+        if args == ["init"]:
+            raise SystemExit(0 if setup.wizard() is not None else 1)
+        raise SystemExit(setup.doctor())
 
     from sevolo import snapshot
 

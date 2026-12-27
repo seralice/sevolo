@@ -118,7 +118,7 @@ pipx install sevolo
 python -m pip install sevolo  # 在虚拟环境内执行
 ```
 
-也可用 `uvx sevolo --self-check` 临时体验。安装后运行 `sevolo --version` 查看版本，按下文配置模型后运行 `sevolo`。用 uv 安装的工具可通过 `uv tool upgrade sevolo` 升级。
+也可用 `uvx sevolo --self-check` 临时体验。安装后运行 `sevolo --version` 查看版本，运行 `sevolo` 开始首次配置。用 uv 安装的工具可通过 `uv tool upgrade sevolo` 升级。
 
 ### 从源码开发
 
@@ -140,6 +140,21 @@ sevolo --self-check         # 离线验证，无需 API 密钥
 ### 配置与启动
 
 配置优先级：环境变量 > `~/.sevolo/config.json` > 默认值。
+
+交互终端首次运行 `sevolo`，若缺少 API key，会进入配置向导；也可以随时运行
+`sevolo init` 修改协议、模型和接口地址。密钥隐藏输入，默认不保存明文；环境变量
+里的密钥不会复制到配置文件。首次启动时输入但不保存的密钥仅供本进程使用。
+向导不会联网验证，取消不会修改配置，已有的 MCP 等其他字段会保留。
+脚本或管道缺少密钥时直接报错，不会停下来等待输入。
+
+```bash
+sevolo init           # 交互式配置
+sevolo doctor         # 离线检查 Python、依赖、Bash、配置及密钥是否存在
+sevolo --help
+```
+
+`doctor` 不展示密钥，不启动 Agent、不调用模型；通过只代表本地检查通过，
+不能证明网关或模型连接成功。也可以直接用环境变量配置：
 
 ```bash
 export SEVOLO_API=anthropic          # chat / responses / anthropic

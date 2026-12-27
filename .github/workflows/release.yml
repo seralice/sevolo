@@ -37,12 +37,14 @@ jobs:
           source "$RUNNER_TEMP/smoke/bin/activate"
           python -m pip install dist/*.whl
           python -m pip check
+          smoke_script="$PWD/tests/smoke_installed.py"
           cd "$RUNNER_TEMP"
           version=$(python -c 'from importlib.metadata import version; print(version("sevolo"))')
           test "$(sevolo --version)" = "sevolo $version"
           test "$(python -m sevolo --version)" = "sevolo $version"
           sevolo --help
           sevolo --self-check
+          python "$smoke_script"
           echo "VERSION=$version" >> "$GITHUB_ENV"
       - name: Validate distribution names and release tag
         run: |

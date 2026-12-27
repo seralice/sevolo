@@ -17,15 +17,34 @@ BUILTIN_EXTENSIONS = Path(__file__).parent / "extensions"
 DEFAULTS = {"api": "chat", "model": "gpt-4o-mini", "base_url": None, "api_key": None, "effort": None}
 
 
-def load_config():
-    config = dict(DEFAULTS)
+class ConfigError(ValueError):
+    """配置无法读取；错误信息不包含配置文件内容。"""
+
+
+def read_config():
     file = HOME_DIR / "config.json"
-    if file.is_file():
-        config.update(json.loads(file.read_text(encoding="utf-8")))
+    try:
+        saved = json.loads(file.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, UnicodeError, ValueError):
+        raise ConfigError("无法读取 config.json，请检查文件权限和 JSON 格式") from None
+    if not isinstance(saved, dict):
+        raise ConfigError("config.json 必须是 JSON 对象")
+    return saved
+
+
+def resolve_config(saved):
+    config = dict(DEFAULTS)
+    config.update(saved)
     for key in DEFAULTS:
         if os.getenv(f"SEVOLO_{key.upper()}"):
             config[key] = os.getenv(f"SEVOLO_{key.upper()}")
     return config
+
+
+def load_config():
+    return resolve_config(read_config())
 
 
 def search_dirs(cwd, kind):
