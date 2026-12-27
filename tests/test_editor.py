@@ -63,7 +63,7 @@ class InputTests(unittest.IsolatedAsyncioTestCase):
         stack.enter_context(create_app_session(input=self.pipe, output=DummyOutput()))
         self.agent = Agent({"api": "chat", "model": "offline"}, root)
         self.agent.interactive = True
-        self.agent.build_system = lambda: ""
+        self.agent.build_system = lambda task=None: ""
         self.agent.load_extensions = lambda: None
         self.repl = Repl(self.agent, cli.run_one)
         self.task = asyncio.create_task(self.repl.app.run_async())

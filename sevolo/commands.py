@@ -1,6 +1,6 @@
 """斜杠命令：以 / 开头的输入不发给模型，由这里处理。每个命令是一个函数 fn(agent, arg)，arg 是命令后面的文字。"""
 from sevolo import session as session_store
-from sevolo import handbook, snapshot, toolbox, ui
+from sevolo import handbook, memory, snapshot, toolbox, ui
 from sevolo.subagents import RUNNING, WAITING
 from sevolo.prompt import build_system_prompt
 from sevolo.providers import EFFORTS, PROVIDERS
@@ -42,6 +42,51 @@ def cmd_tools(agent, arg):
 
 def cmd_system(agent, arg):
     ui.plain(build_system_prompt(agent.cwd, agent))
+
+
+def cmd_memory(agent, arg):
+    """只由用户的斜杠命令保存或删除，模型只能提出候选。"""
+    try:
+        if not arg or arg == "list":
+            state = "开启" if memory.external(agent.config) else "关闭"
+            ui.info(f"外部记忆 {state} · /memory compat on|off")
+            for scope, topic in memory.topics(agent.cwd):
+                ui.plain(f"[{scope}] {topic}")
+            if agent.pending_lesson:
+                topic, text = agent.pending_lesson
+                ui.plain(f"待确认 [{topic}] {text}")
+                ui.info("/memory save project 或 /memory save global")
+            ui.info("/memory add project 主题 内容 · /memory show|forget 范围 主题")
+            return
+        if arg in ("compat on", "compat off"):
+            agent.config["external_memory"] = arg == "compat on"
+            ui.info("当前进程将读取 AGENTS.md 和 CLAUDE.md" if memory.external(agent.config)
+                    else "当前进程已关闭外部记忆，已有对话记录不变")
+            return
+        action, _, rest = arg.partition(" ")
+        scope, _, details = rest.strip().partition(" ")
+        topic, _, text = details.strip().partition(" ")
+        if action == "show" and topic and not text:
+            ui.plain(memory.read(memory.path_for(agent.cwd, scope, topic)))
+            return
+        if agent.plan_mode:
+            raise ValueError("Plan 模式下不能写入或删除经验")
+        if action == "forget" and topic and not text:
+            memory.forget(agent.cwd, scope, topic)
+            ui.info(f"已删除 [{scope}] {topic}")
+            return
+        if action == "save" and scope in memory.SCOPES and not details:
+            if not agent.pending_lesson:
+                raise ValueError("没有待确认的经验")
+            topic, text = agent.pending_lesson
+        elif action != "add" or not text:
+            raise ValueError("用 /memory 查看操作，主题中的空格请用连字符代替")
+        memory.save(agent.cwd, scope, topic, text)
+        if action == "save":
+            agent.pending_lesson = None
+        ui.info(f"已保存 [{scope}] {topic}，从下一轮任务开始匹配")
+    except (ValueError, OSError) as exc:
+        ui.error(str(exc))
 
 
 def cmd_guide(agent, arg):
@@ -113,6 +158,7 @@ def cmd_usage(agent, arg):
 def cmd_clear(agent, arg):
     """新开一个会话，而不是清空内存继续写同一个文件——旧会话要能 /resume 回来。"""
     old = agent.session.id if agent.session else "（未落盘）"
+    agent.pending_lesson = None
     agent.messages.clear()
     if agent.tool_view:
         agent.tool_view.clear()
@@ -166,6 +212,7 @@ def cmd_resume(agent, arg):
     if agent.session:
         agent.save_session()  # 先把当前会话存好再切走
     agent.resume_session(loaded)
+    agent.pending_lesson = None
     if agent.tool_view:
         agent.tool_view.clear()
     ui.info(f"已恢复会话 {loaded.id}（{len(agent.messages)} 条消息，{loaded.meta.get('cwd', '')}）")
@@ -315,6 +362,7 @@ COMMANDS = {
     "/clear": (cmd_clear, "新开一个会话，旧会话保留可用 /resume 找回"),
     "/session": (cmd_session, "当前会话的 id、路径和消息数"),
     "/resume": (cmd_resume, "列出或恢复之前的会话：/resume <序号|id>"),
+    "/memory": (cmd_memory, "管理全局和项目经验 · 兼容外部记忆"),
     "/guide": (cmd_guide, "查看开发手册目录或 /guide verification"),
     "/system": (cmd_system, "查看当前的系统提示词"),
     "/tools": (cmd_tools, "查看或迁移工具 · /tools global|project 文件名"),

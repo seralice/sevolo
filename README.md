@@ -14,6 +14,7 @@ Sevolo 是一个用 Python 编写的命令行编程助手。它只内置 `bash`�
 | `/tools` | 分组列出工具、路径与数量 |
 | `/tools global report.sh` | 从当前项目移到全局，迁移前请确认脚本不含私有信息 |
 | `/tools project report.sh` | 从全局移入当前项目，其他项目将不再看到它 |
+| `/memory` | 管理经验和外部记忆开关 |
 | `/guide` | 列出开发手册，输入 `/guide verification` 查看验证步骤 |
 | `/check` | 用新进程对磁盘上的源码做离线自检 |
 
@@ -31,7 +32,7 @@ agent.py                agent loop + 事件总线 + 扩展加载 + 工具分发�
       ├── providers.py  内部消息格式 ↔ OpenAI Chat / OpenAI Responses / Anthropic Messages
       ├── bash.py       唯一的内置工具：Git Bash / bash，可中断，超时后结束整个进程树
       ├── mcp.py        零依赖的 MCP 客户端（JSON-RPC 2.0 over Stdio）
-      ├── prompt.py     系统提示词：环境、已有工具、技能清单、开发手册索引、当前目录的 AGENTS.md / CLAUDE.md
+      ├── prompt.py     系统提示词：环境、已有工具、技能清单、开发手册索引、经验与可选的外部说明
       ├── skills.py     读取 ~/.sevolo/skills 和 .sevolo/skills 下的 SKILL.md（只解析 frontmatter）
       ├── extensions/   内置扩展：危险命令确认、长输出截断、上下文压缩
       ├── plan.py       计划模式的命令白名单检查
@@ -145,7 +146,7 @@ MCP Server 写在 `~/.sevolo/config.json` 里（仓库自带一个示范 Server�
 }
 ```
 
-交互模式下的命令：`/help`、`/guide`、`/check`、`/tools`、`/model`、`/api`、`/effort`、`/usage`、`/clear`、`/session`、`/resume`、`/system`、`/plan`、`/swarm`、`/agents`、`/agent`、`/back`、`/send`、`/kill`、`/snapshot`、`/rollback`、`/exit`。
+交互模式下的命令：`/help`、`/memory`、`/guide`、`/check`、`/tools`、`/model`、`/api`、`/effort`、`/usage`、`/clear`、`/session`、`/resume`、`/system`、`/plan`、`/swarm`、`/agents`、`/agent`、`/back`、`/send`、`/kill`、`/snapshot`、`/rollback`、`/exit`。
 
 ### 终端操作
 
@@ -183,6 +184,29 @@ MCP Server 写在 `~/.sevolo/config.json` 里（仓库自带一个示范 Server�
 - `/agents` 列出全部；`/agent <名字>` 查看详情并**进入它的对话窗口**，之后输入的文字直接发给它；`/back` 返回
 - `/kill <名字|all>` 强制终止。Ctrl+C 只中断主任务，后台子 Agent 继续跑完再汇报
 - 无人值守（单任务 / 管道）自动用前台模式：阻塞等完，把汇报拼成看板返回
+
+### 经验记忆
+
+Sevolo 将长期经验和对话历史分开。全局经验放在 `~/.sevolo/memory/global/`，当前项目经验放在启动目录的 `.sevolo/memory/project/`，每个主题一份 UTF-8 Markdown。项目文件应保持本地，注意不要把私有经验提交进版本库。
+
+| 命令 | 用途 |
+| --- | --- |
+| `/memory` | 查看主题、待确认经验和兼容状态 |
+| `/memory add project Maven-构建 本项目使用 JDK 21` | 手动保存项目经验 |
+| `/memory show project Maven-构建` | 查看一条完整经验 |
+| `/memory forget project Maven-构建` | 删除指定主题 |
+| `/memory save project` | 确认保存本轮候选，跨项目复用时可改用 `global` |
+| `/memory compat on` 或 `/memory compat off` | 在当前进程内切换其他 Agent 的根目录说明 |
+
+交互式 Build 任务中，模型可在回答末尾提出一条 `Memory: 主题 | 现象、原因、解决方法和验证`。仅当本轮最后一次 Bash 返回 0 且任务及守卫检查成功时，CLI 才提供待确认候选。退出码不能证明经验正确，请在保存前检查内容和作用域。候选随下一条任务或切换会话清除，回答本身仍在会话历史中。没有额外的总结请求。Plan 模式不能写入或删除经验。
+
+每轮任务开始时按输入文字匹配主题名，英文按单词、中文按相邻字对匹配。可在任务里用 `@Maven-构建` 优先指定主题。项目同名经验覆盖全局，同等匹配时项目优先。最多读取 3 条，每条限 1200 字符。保存时不覆盖同名文件。主题用中英文、数字、下划线和连字符，最长 64 个字符。请勿存入密钥、原始日志和用户隐私。
+
+#### 其他 Agent 的根目录说明
+
+Sevolo 自己的 `SEVOLO.md` 是常驻项目说明。默认不再自动读取 `AGENTS.md` 和 `CLAUDE.md`。若需要跨启动保持兼容，在 `~/.sevolo/config.json` 中设置 `"external_memory": true`，设为 `false` 或移除此项即可关闭。开启后，两份文件可同时作为只读参考，每份根目录说明最多读取 3000 字符。只查启动目录，不向父目录查找，不扫描其他 Markdown 或其他 Agent 的私有目录。
+
+该开关只控制系统提示词自动加载。开启时相关内容会发送给当前模型。关闭后从下一轮起停止注入，既有对话和已运行的任务不受影响。需要干净上下文时可使用 `/clear`。它不限制用户主动要求的文件访问或其他扩展。
 
 ### 开发手册与自我修改
 

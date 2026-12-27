@@ -2,6 +2,7 @@
 
 配置优先级：环境变量 SEVOLO_API / SEVOLO_MODEL / SEVOLO_BASE_URL / SEVOLO_API_KEY / SEVOLO_EFFORT
          > ~/.sevolo/config.json > 默认值。
+external_memory 只有显式布尔值 true 才启用其他 Agent 的根目录说明。
 只能写在 config.json 里的：mcp_servers；anthropic_input_includes_cache（网关返回的 Anthropic input_tokens
 已含缓存部分时设为 true，否则命中率会被算低，见 providers.py）。
 

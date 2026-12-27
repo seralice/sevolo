@@ -124,6 +124,8 @@ class Agent:
         self.last_answer_streamed = False
         self.last_action = ""
         self.loaded_extensions = []
+        self.last_bash_ok = False
+        self.pending_lesson = None
         self.tool_view = None
         self.take_steering = None  # 交互主循环提供，子 Agent 仍使用自己的 inbox
 
@@ -243,10 +245,10 @@ class Agent:
             specs += [swarm.SWARM_TOOL, swarm.STATUS_TOOL, swarm.SEND_TOOL, swarm.KILL_TOOL]
         return specs
 
-    def build_system(self):
+    def build_system(self, task=None):
         """系统提示词 = 基础提示词 → before_agent_start 钩子 → 模式说明 → 子 Agent 的角色说明。
         模式说明在钩子之后拼，这样扩展改提示词不会把模式说明冲掉。"""
-        system = build_system_prompt(self.cwd, self)
+        system = build_system_prompt(self.cwd, self, task)
         if not self.no_hooks:
             system = self.emit("before_agent_start", system)
         sections = []
@@ -323,7 +325,8 @@ class Agent:
         交互模式在子 Agent 全部结束后用这种方式自动续上一轮（见 repl.start_task）。"""
         if not self.is_worker:
             self.load_extensions()  # 子 Agent 用自己的钩子副本（见 swarm.make_child），这里不再重载
-        system = self.build_system()
+        self.last_bash_ok = False
+        system = self.build_system(task)
         if task is not None:
             # REPL 已将附件编成结构化内容，粘贴的日志即使含 [image: ...] 也按原文发送。
             content = task if self.interactive else parse_user_content(task, self.cwd)
@@ -367,6 +370,8 @@ class Agent:
                     if self.tool_view:
                         self.tool_view.end(entry, None)
                     raise
+                if name == "bash":
+                    self.last_bash_ok = output.partition("\n")[0] == "exit=0"
                 self.note("output", ui.first_line(output))
                 if self.tool_view:
                     self.tool_view.end(entry, output)

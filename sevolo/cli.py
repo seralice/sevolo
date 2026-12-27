@@ -4,7 +4,7 @@ import time
 from pathlib import Path
 
 from sevolo import session as session_store
-from sevolo import snapshot, ui
+from sevolo import memory, snapshot, ui
 from sevolo.agent import MAX_STEPS, Agent
 from sevolo.commands import run_command
 from sevolo.config import HOME_DIR, load_config
@@ -15,6 +15,8 @@ GUARD = None  # main() 里建：任务前拍快照，任务后自检，改坏了
 def run_one(agent, task):
     """跑一个任务。task 为 None 表示只投递后台子 Agent 的汇报（见 repl.start_task 的自动续轮）。"""
     ok = False
+    if task is not None:
+        agent.pending_lesson = None
     before, start = dict(agent.usage), time.monotonic()
     if GUARD is not None:
         GUARD.task_started()
@@ -34,6 +36,10 @@ def run_one(agent, task):
         if GUARD is not None:
             if not GUARD.task_finished():
                 ok = False
+    if ok and task is not None and agent.interactive and not agent.plan_mode and agent.last_bash_ok:
+        agent.pending_lesson = memory.proposal(answer)
+        if agent.pending_lesson:
+            ui.info("可用 /memory 查看待确认经验，/memory save project 保存到当前项目")
     ui.status({key: agent.usage[key] - before[key] for key in before}, time.monotonic() - start, agent.config["model"])
     return ok
 

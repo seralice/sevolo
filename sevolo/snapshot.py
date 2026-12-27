@@ -212,7 +212,7 @@ def verify_self(root=REPO_DIR, timeout=300):
             copy.mkdir()
             for name in ("sevolo", "tests"):
                 shutil.copytree(root / name, copy / name, ignore=IGNORE)
-            for name in ("pyproject.toml", "rescue.py", "AGENTS.md"):
+            for name in ("pyproject.toml", "rescue.py"):
                 if (root / name).is_file():
                     shutil.copy2(root / name, copy / name)
             ok, detail = self_check(root=copy)

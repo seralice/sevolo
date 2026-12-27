@@ -1,4 +1,4 @@
-"""系统提示词：身份 + 环境 + 已有工具 + 扩展写法 + 技能清单 + 项目说明（AGENTS.md）。每个任务开始时重新生成，新写的工具马上可见。"""
+"""系统提示词：身份 + 环境 + 已有工具 + 扩展写法 + 技能清单 + 按需经验和可选项目说明。每个任务开始时重新生成，新写的工具马上可见。"""
 import platform
 import re
 import shlex
@@ -7,15 +7,11 @@ from datetime import date
 from importlib import metadata
 from pathlib import Path
 
-from sevolo import handbook
+from sevolo import handbook, memory
 from sevolo.bash import BASH
 from sevolo.config import HOME_DIR, search_dirs
 from sevolo.toolbox import directories, scripts
 from sevolo.skills import format_skills
-
-# AGENTS.md 是 Pi / Codex 的通用约定，CLAUDE.md 是 Claude Code 的。两个都认，同时存在时读靠前的
-INSTRUCTION_FILES = ("AGENTS.md", "CLAUDE.md")
-MAX_AGENTS_CHARS = 8000  # 项目说明太长会挤占上下文
 
 
 def list_tools(cwd):
@@ -63,7 +59,7 @@ def runtime(cwd, agent):
 Use Bash syntax and quote paths. Confirm the target branch with git status before editing."""
 
 
-def build_system_prompt(cwd, agent=None):
+def build_system_prompt(cwd, agent=None, task=None):
     tools_global, tools_project = [d.as_posix() for d in search_dirs(cwd, "tools")]
     ext_global, ext_project = [d.as_posix() for d in search_dirs(cwd, "extensions")]
     sections = [
@@ -88,9 +84,7 @@ Add regression coverage. Use the runtime interpreter from the target checkout fo
     skills = format_skills(cwd)
     if skills:
         sections.append(skills)
-    for name in INSTRUCTION_FILES:
-        f = cwd / name
-        if f.is_file():
-            sections.append(f"# Workspace guidance ({name})\n" + f.read_text(encoding="utf-8", errors="replace")[:MAX_AGENTS_CHARS])
-            break
+    if getattr(agent, "interactive", False) and not agent.plan_mode and not agent.is_worker:
+        sections.append(memory.PROPOSE)
+    sections.append(memory.context(cwd, getattr(agent, "config", {}), task))
     return "\n\n".join(sections)

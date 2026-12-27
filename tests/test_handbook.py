@@ -14,7 +14,7 @@ class HandbookTests(unittest.TestCase):
     def test_prompt_is_an_index_not_the_manual(self):
         with tempfile.TemporaryDirectory() as tmp:
             cwd = Path(tmp)
-            (cwd / "AGENTS.md").write_text("project-specific", encoding="utf-8")
+            (cwd / "SEVOLO.md").write_text("project-specific", encoding="utf-8")
             agent = SimpleNamespace(plan_mode=True, config={"api_key": "never-show-this"},
                                     snapshot_ready=False, repl=SimpleNamespace(branch="feat/example"))
             with patch.object(handbook, "read", side_effect=AssertionError):
