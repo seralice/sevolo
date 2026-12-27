@@ -1,0 +1,24 @@
+name: Tag original DevAgent
+on:
+  push:
+    branches: [feat/self-check-toolbox]
+    paths: [.github/workflows/archive-devagent.yml]
+permissions:
+  contents: write
+jobs:
+  archive:
+    if: github.repository == 'seralice/devagent' && github.actor == 'seralice' && !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 69c69ce62baa81cf20f10c77ee1c247896c4941a
+      - name: Archive the original main without overwriting existing tags
+        run: |
+          set -eu
+          old=69c69ce62baa81cf20f10c77ee1c247896c4941a
+          test "$(git rev-parse HEAD)" = "$old"
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$old"
+          git push origin "$old:refs/tags/devagent-v0.1.0"
+          test "$(git ls-remote origin refs/tags/devagent-v0.1.0 | cut -f1)" = "$old"
