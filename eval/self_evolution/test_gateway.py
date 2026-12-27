@@ -15,6 +15,12 @@ class GatewayTest(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
 
+    def test_error_category(self):
+        for body, tag in [(b"<html>denied</html>", "html-response"),
+                          (b'{"error":{"message":"invalid_api_key dummy-secret"}}', "key"),
+                          (b'{"error":"dummy-secret"}', "other-json"), (b"dummy-secret", "non-json")]:
+            self.assertEqual(gateway.error_category(body), tag)
+
     def test_invalid_base(self):
         for invalid in ("http://example.invalid/v1", "https://example.invalid/v1/chat/completions"):
             with patch.dict(os.environ, SEVOLO_BASE_URL=invalid), self.assertRaises(SystemExit):

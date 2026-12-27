@@ -1,7 +1,6 @@
 """Host side. Only this process gets the gateway credentials. No checkout imports."""
 import json
 import os
-import re
 import subprocess
 import sys
 import urllib.error
@@ -22,6 +21,29 @@ STOPS = {"unexpected-change", "no-call", "no-proposal", "failed-task", "test-fai
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args):
         return None
+
+
+def error_category(body):
+    """Never print provider-controlled strings or request identifiers."""
+    raw = body.lower()
+    if b"<html" in raw or b"<!doctype" in raw:
+        return "html-response"
+    try:
+        data = json.loads(body)
+    except (ValueError, UnicodeError):
+        return "non-json"
+    text = json.dumps(data, ensure_ascii=False).lower()
+    for tag, hints in (
+        ("source-restricted", ("ip not allowed", "ip address", "ip whitelist", "ip 白名单", "ip不在")),
+        ("region", ("country", "region", "地区")),
+        ("key", ("invalid api key", "invalid_api_key", "incorrect api key", "invalid token", "无效的令牌")),
+        ("quota", ("quota", "balance", "额度", "余额")),
+        ("model-access", ("model_not_found", "model access", "access to model", "模型权限", "模型访问")),
+        ("policy", ("policy", "forbidden", "permission", "禁止")),
+    ):
+        if any(hint in text for hint in hints):
+            return tag
+    return "other-json"
 
 
 def run():
@@ -65,7 +87,9 @@ def run():
             payload = {k: request[k] for k in ("messages", "tools", "tool_choice") if k in request}
             payload.update(model=model, stream=False, max_tokens=3500)
             req = urllib.request.Request(endpoint, data=json.dumps(payload).encode(),
-                                         headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
+                                         headers={"Authorization": "Bearer " + key,
+                                                  "User-Agent": "Sevolo/0.1 (GitHub Actions live test)",
+                                                  "Accept": "application/json", "Content-Type": "application/json"})
             print("Chat Completions request", calls, flush=True)
             with client.open(req, timeout=100) as response:
                 result = json.loads(response.read(MAX_BYTES))
@@ -91,6 +115,6 @@ if __name__ == "__main__":
     try:
         run()
     except urllib.error.HTTPError as exc:
-        sys.exit("Gateway HTTP " + str(exc.code))
+        sys.exit(f"Gateway HTTP {exc.code} category={error_category(exc.read(32768))}")
     except Exception as exc:
         sys.exit("Gateway or container failure: " + type(exc).__name__)
