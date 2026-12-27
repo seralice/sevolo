@@ -1,21 +1,22 @@
 """从系统剪贴板取图片，存成临时 PNG，返回路径（拿不到返回 None）。
 
-给 Alt+V 用：粘贴的是图片就插入 `[image: 路径]`，发送时由 agent.parse_user_content 读成图片块，
-三种协议各自翻译（providers.to_*_content）。只支持"剪贴板里是图片"的情况，
+图片读入编辑器后用独立的图片块发送。只支持"剪贴板里是图片"的情况，
 复制的是文件时 Windows 上会拿到文件名列表，也顺手支持。
 """
 import shutil
 import subprocess
 import tempfile
-import time
+import uuid
 from pathlib import Path
 
-TMP_DIR = Path(tempfile.gettempdir()) / "sevolo-paste"
+_temp = None
 
 
 def _target():
-    TMP_DIR.mkdir(parents=True, exist_ok=True)
-    return TMP_DIR / f"paste-{time.strftime('%Y%m%d-%H%M%S')}-{int(time.time() * 1000) % 1000}.png"
+    global _temp
+    if _temp is None:
+        _temp = tempfile.TemporaryDirectory(prefix="sevolo-paste-")
+    return Path(_temp.name) / f"paste-{uuid.uuid4().hex}.png"
 
 
 def _from_pillow():
@@ -47,9 +48,10 @@ def _from_pillow():
 def _from_powershell():
     """没有 Pillow 时的 Windows 兜底。PowerShell 的 Clipboard 需要 STA 线程。"""
     path = _target()
+    escaped = str(path).replace("'", "''")
     script = ("Add-Type -AssemblyName System.Windows.Forms;"
               "$img=[System.Windows.Forms.Clipboard]::GetImage();"
-              f"if($img){{$img.Save('{path}',[System.Drawing.Imaging.ImageFormat]::Png)}}")
+              f"if($img){{$img.Save('{escaped}',[System.Drawing.Imaging.ImageFormat]::Png)}}")
     ps = shutil.which("powershell") or shutil.which("pwsh")
     if not ps:
         return None
@@ -68,7 +70,7 @@ def _from_linux():
         path = _target()
         try:
             with open(path, "wb") as f:
-                subprocess.run(cmd, stdout=f, timeout=10, check=True)
+                subprocess.run(cmd, stdout=f, stderr=subprocess.DEVNULL, timeout=3, check=True)
         except Exception:
             path.unlink(missing_ok=True)
             continue
@@ -85,3 +87,27 @@ def image_from_clipboard():
     if sys.platform == "darwin":
         return _from_pillow()
     return _from_linux()
+
+
+def text_from_clipboard():
+    """只有终端把按键直接传给程序时才需要主动读系统剪贴板。"""
+    import sys
+    if sys.platform == "darwin":
+        commands = [["pbpaste"]]
+    elif sys.platform.startswith("win"):
+        commands = [[ps, "-NoProfile", "-STA", "-Command",
+                     "[Console]::OutputEncoding=[Text.UTF8Encoding]::new();"
+                     "[Console]::Write((Get-Clipboard -Raw))"] for ps in ("powershell", "pwsh")]
+    else:
+        commands = [["wl-paste", "--no-newline", "--type", "text"],
+                    ["xclip", "-selection", "clipboard", "-o"], ["xsel", "--clipboard", "--output"]]
+    for cmd in commands:
+        if not shutil.which(cmd[0]):
+            continue
+        try:
+            data = subprocess.check_output(cmd, stderr=subprocess.DEVNULL, timeout=3)
+            if data and b"\0" not in data:
+                return data.decode("utf-8")
+        except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
+            continue
+    return None

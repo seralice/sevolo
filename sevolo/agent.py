@@ -124,6 +124,7 @@ class Agent:
         self.last_answer_streamed = False
         self.last_action = ""
         self.loaded_extensions = []
+        self.take_steering = None  # 交互主循环提供，子 Agent 仍使用自己的 inbox
 
     def switch_model(self, api=None, model=None, effort=None):
         """换协议、模型或思考强度：只重建 provider。对话历史是内部格式，不用改。协议名不对时抛 ValueError，原配置不变。"""
@@ -323,7 +324,9 @@ class Agent:
             self.load_extensions()  # 子 Agent 用自己的钩子副本（见 swarm.make_child），这里不再重载
         system = self.build_system()
         if task is not None:
-            self.messages.append({"role": "user", "content": parse_user_content(task, self.cwd)})
+            # REPL 已将附件编成结构化内容，粘贴的日志即使含 [image: ...] 也按原文发送。
+            content = task if self.interactive else parse_user_content(task, self.cwd)
+            self.messages.append({"role": "user", "content": content})
             self.save_session()  # 先存一份：任务中途被杀，至少能 /resume 回来
 
         answer, answer_streamed = None, False
@@ -334,6 +337,9 @@ class Agent:
                 self.step_sink(self.current_step)
             self.collect_reports()  # 后台子 Agent 的汇报作为 user 消息插进来（只在步骤边界，不打断工具批次）
             self.check_inbox()      # 人类 / 主 Agent 的追加指示
+            if step and self.take_steering and not self.is_worker:
+                for content in self.take_steering():
+                    self.messages.append({"role": "user", "content": content})
             self.emit("turn_start", step)
             reply = self.call_model(system)
             self.messages.append(reply)

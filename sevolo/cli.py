@@ -14,6 +14,7 @@ GUARD = None  # main() 里建：任务前拍快照，任务后自检，改坏了
 
 def run_one(agent, task):
     """跑一个任务。task 为 None 表示只投递后台子 Agent 的汇报（见 repl.start_task 的自动续轮）。"""
+    ok = False
     before, start = dict(agent.usage), time.monotonic()
     if GUARD is not None:
         GUARD.task_started()
@@ -21,6 +22,7 @@ def run_one(agent, task):
         answer = agent.run_task(task)
         if task is not None:
             ui.answer(answer, streamed=agent.last_answer_streamed)
+        ok = True
     except KeyboardInterrupt:
         agent.close_dangling_calls()
         ui.error("已中断")
@@ -29,8 +31,10 @@ def run_one(agent, task):
         ui.error(f"出错：{e!r}")
     finally:
         if GUARD is not None:
-            GUARD.task_finished()
+            if not GUARD.task_finished():
+                ok = False
     ui.status({key: agent.usage[key] - before[key] for key in before}, time.monotonic() - start, agent.config["model"])
+    return ok
 
 
 def main():
