@@ -4,6 +4,7 @@
 - 后台线程的打印经过 patch_stdout 转发，出现在输入框上方，不会把输入框冲乱。
 """
 import ctypes
+import subprocess
 import threading
 import time
 from collections import deque
@@ -15,11 +16,11 @@ from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
 from prompt_toolkit.buffer import Buffer
 from prompt_toolkit.completion import Completer, Completion
 from prompt_toolkit.filters import Condition
-from prompt_toolkit.formatted_text import ANSI
+from prompt_toolkit.formatted_text import ANSI, fragment_list_width
 from prompt_toolkit.keys import Keys
 from prompt_toolkit.key_binding import KeyBindings, merge_key_bindings
 from prompt_toolkit.key_binding.defaults import load_key_bindings
-from prompt_toolkit.layout import ConditionalContainer, HSplit, Layout, VSplit, Window, WindowAlign
+from prompt_toolkit.layout import ConditionalContainer, HSplit, Layout, VSplit, Window
 from prompt_toolkit.layout.controls import BufferControl, FormattedTextControl
 from prompt_toolkit.layout.dimension import Dimension
 from prompt_toolkit.layout.menus import CompletionsMenu
@@ -40,6 +41,9 @@ EXIT_WINDOW = 2.0  # 两次 Ctrl+C 间隔在这个秒数内才退出，防止误
 STYLE = Style.from_dict({
     "attachment": f"bg:{ui.BG_PANEL} {ui.CYAN} bold",
     "box": f"bg:{ui.BG_ELEMENT} {ui.TEXT}",
+    "rail": f"bg:{ui.PRIMARY}",
+    "rail.ask": f"bg:{ui.ORANGE}",
+    "details": f"bg:{ui.BG_TOOL} {ui.TEXT}",
     "bar": f"bg:{ui.BG_ELEMENT} {ui.PRIMARY}",
     "bar.ask": f"bg:{ui.BG_ELEMENT} {ui.ORANGE}",
     "meta": f"bg:{ui.BG_ELEMENT} {ui.MUTED}",
@@ -66,6 +70,38 @@ STYLE = Style.from_dict({
 @lru_cache(maxsize=4)
 def welcome_text(width, height):
     return ANSI(ui.to_ansi(ui.welcome(width, height), width).rstrip("\n") + "\n")
+
+
+def git_branch(cwd):
+    """在观察线程中刷新。工作树、子目录和 detached HEAD 交给 Git 处理。"""
+    try:
+        result = subprocess.run(["git", "symbolic-ref", "--quiet", "--short", "HEAD"], cwd=cwd,
+                                capture_output=True, timeout=1, encoding="utf-8", errors="replace")
+        if result.returncode == 0:
+            return result.stdout.strip()
+        if result.returncode == 1:
+            return "detached"
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return ""
+
+
+def context_label(agent):
+    tokens = agent.context_tokens
+    limits = agent.config.get("context_windows")
+    limit = limits.get(agent.config["model"]) if isinstance(limits, dict) else None
+    label = f"上下文 {ui.k(tokens)}"
+    if type(limit) is int and limit > 0:
+        return f"{label} / {ui.k(limit)}  {tokens / limit:.0%}"
+    return label
+
+
+def joined(left, right, width):
+    """按显示列分配两侧空间，优先保留左侧操作提示。"""
+    gap = width - fragment_list_width(left) - fragment_list_width(right)
+    if gap >= 1:
+        return left + [("", " " * gap)] + right
+    return left
 
 
 class CommandCompleter(Completer):
@@ -96,6 +132,7 @@ class Repl:
     def __init__(self, agent, run_one):
         self.agent, self.run_one = agent, run_one
         self.show_welcome = True
+        self.branch = ""
         self.worker = None          # 正在跑任务的后台线程
         self.worker_done = None     # 上面那个线程结束时置位。判断忙不忙看它，不看 is_alive（原因见 start_task）
         self.busy_since = None      # 不为 None 时，状态行显示转圈和计时
@@ -135,28 +172,26 @@ class Repl:
     # ---------- 布局 ----------
 
     def build_layout(self):
-        def with_bar(content, marker="┃"):
-            bar = FormattedTextControl(lambda: [("class:bar.ask" if self.pending_ask else "class:bar", marker + " ")])
-            return VSplit([Window(bar, width=3, dont_extend_width=True, style="class:box"), content])
-
         # 没输入内容时，在光标后面显示灰色提示（和 PromptSession 的 placeholder 一样的做法）
         placeholder = ConditionalProcessor(AfterInput(lambda: self.placeholder_text(), style="class:placeholder"),
                                            filter=Condition(lambda: not self.buffer.text))
         input_row = Window(BufferControl(self.buffer, input_processors=[placeholder, AppendAutoSuggestion(), self.editor]),
                            height=Dimension(min=1, max=10), wrap_lines=True, dont_extend_height=True, style="class:box")
-        blank = lambda: Window(height=1, style="class:box")
-        box = HSplit([
-            with_bar(blank()),
-            with_bar(input_row, "❯"),
-            with_bar(blank()),
-            with_bar(Window(FormattedTextControl(self.meta_text), height=1, style="class:box")),
-        ])
+        # 单个窗口铺满整个输入区的背景色，不依赖字体行高或拼接线条字符。
+        rail = Window(width=1, style=lambda: "class:rail.ask" if self.pending_ask else "class:rail")
+        prompt = FormattedTextControl(lambda: [
+            ("class:bar.ask" if self.pending_ask else "class:bar", " ❯ ")])
+        box = VSplit([rail, HSplit([
+            Window(height=1),
+            VSplit([Window(prompt, width=3), input_row]),
+            Window(height=1),
+            Window(FormattedTextControl(self.meta_text), height=1, wrap_lines=False),
+        ], style="class:box")])
         # 补全菜单排在输入框上方（而不是浮在光标下面），不会挡住状态行
         menu = ConditionalContainer(CompletionsMenu(max_height=8), filter=Condition(lambda: self.buffer.complete_state is not None))
         panel = ConditionalContainer(Window(FormattedTextControl(self.panel_text), height=Dimension(min=1, max=4)),
                                      filter=Condition(self.has_agents))
-        status = VSplit([Window(FormattedTextControl(self.status_left), height=1),
-                         Window(FormattedTextControl(self.status_right), height=1, align=WindowAlign.RIGHT)])
+        status = Window(FormattedTextControl(self.status_text), height=1, wrap_lines=False)
         # 正在生成的回答（见 ui.Stream）：生成完才打印到滚动区，生成中显示在这里
         live = ConditionalContainer(Window(FormattedTextControl(self.live_text), dont_extend_height=True),
                                     filter=Condition(lambda: self.stream is not None and self.stream.active))
@@ -170,7 +205,7 @@ class Repl:
             filter=Condition(lambda: bool(self.pending)))
         details = ConditionalContainer(
             Window(FormattedTextControl(self.tool_details), dont_extend_height=True,
-                   wrap_lines=False, style="class:box"),
+                   wrap_lines=False, style="class:details"),
             filter=Condition(lambda: self.tools.selected is not None and not self.pending_ask))
         return Layout(HSplit([home, live, panel, queued, details, menu, box, status]), focused_element=input_row)
 
@@ -236,7 +271,7 @@ class Repl:
         mode = "Plan" if a.plan_mode else "Build"
         if self.pending_ask:
             mode = "Confirm"
-        rows = [("class:meta.mode", mode)]
+        rows = [("class:meta.mode", "   " + mode)]
         if a.swarm_mode:
             rows.append(("class:meta.mode", " + Swarm"))
         if self.focus is not None:
@@ -245,7 +280,11 @@ class Repl:
         rows.append(("class:meta", f"  ·  {a.config['api']}"))
         if a.config.get("effort"):
             rows.append(("class:meta", f"  ·  {a.config['effort']}"))
-        return rows
+        width = self.app.output.get_size().columns - 1
+        label = context_label(a)
+        if fragment_list_width(rows) + Text(label).cell_len + 3 > width:
+            label = f"上下文 {ui.k(a.context_tokens)}"
+        return joined(rows, [("class:meta", label + "  ")], width)
 
     def status_left(self):
         if self.pending_ask:
@@ -264,23 +303,27 @@ class Repl:
             n = len(self.agent.subagents.active())
             return [("class:status.busy", f" ● {n} 个子任务"), ("class:status.key", "   /agents 查看")]
         keys = [("class:status.key", " /"), ("class:status", " 命令")]
-        if self.app.output.get_size().columns >= 48:
-            keys += [("class:status.key", "   Shift+Tab"), ("class:status", " 切换模式")]
-        if self.app.output.get_size().columns >= 76:
-            keys += [("class:status.key", "   Alt+V"), ("class:status", " 图片")]
+        width = self.app.output.get_size().columns
+        if width >= 46:
+            keys += [("class:status.key", "  Shift+Tab"), ("class:status", " 模式")]
+        if width >= 74:
+            keys += [("class:status.key", "  Alt+V"), ("class:status", " 粘贴")]
         return keys
 
-    def status_right(self):
+    def status_text(self):
         width = self.app.output.get_size().columns
-        if width < 48:
-            return []
-        name = self.agent.cwd.name or str(self.agent.cwd)
-        path = Text(name)
-        path.truncate(min(26, width // 4), overflow="ellipsis")
-        parts = [("class:status", f"{path.plain} ")]
-        if self.agent.context_tokens and width >= 66:
-            parts.insert(0, ("class:status", f"上下文 {ui.k(self.agent.context_tokens)}  ·  "))
-        return parts
+        left = self.status_left()
+        budget = width - fragment_list_width(left) - 3
+        if budget < 6:
+            return left
+        folder = Text(self.agent.cwd.name or str(self.agent.cwd))
+        folder.truncate(budget // 2 if self.branch and budget >= 18 else budget, overflow="ellipsis")
+        right = [("class:status", folder.plain)]
+        if self.branch and budget >= 18:
+            branch = Text(self.branch)
+            branch.truncate(budget - folder.cell_len - 5, overflow="ellipsis")
+            right += [("class:status", "  ·  "), ("class:panel.name", branch.plain)]
+        return joined(left, right + [("", " ")], width)
 
     def time_to_exit(self):
         return time.monotonic() - self.last_ctrl_c < EXIT_WINDOW
@@ -558,7 +601,11 @@ class Repl:
         没有它会出现"丢失唤醒"：主 Agent 的回合结束时 worker 还在跑，汇报落进收件箱，
         但没有任何人叫醒父会话，用户得随便说一句话才能看到结果。
         （Antigravity 用 Stop Hook 在休眠前复查黑板；我们这边没有休眠，改成空闲时轮询内存里的收件箱。）"""
+        next_check = 0
         while True:
+            if time.monotonic() >= next_check:
+                self.branch = git_branch(self.agent.cwd)
+                next_check = time.monotonic() + 4
             time.sleep(0.4)
             subs = self.agent.subagents
             if not subs or not subs.has_pending() or self.waking or self.busy() or self.paused:

@@ -20,7 +20,8 @@ ORANGE = "#ffc582"
 GREEN = "#a8edab"
 CYAN = "#92caff"
 BG_PANEL = "#15202a"
-BG_ELEMENT = "#19242c"
+BG_ELEMENT = "#19272f"
+BG_TOOL = "#121d2a"
 BORDER = "#657986"
 BORDER_SUBTLE = "#435863"
 
@@ -326,6 +327,15 @@ WORDMARK = (
     " ██▄▄██   ██▄▄▄▄    ▀███▀    ██▄▄██    ██   ██▄▄██ ",
     "  ▀▀▀▀     ▀▀▀▀▀      ▀       ▀▀▀▀     ▀▀    ▀▀▀▀  ",
 )
+# 两个相向的折返箭头构成 S，标志与字标各自按终端宽度取舍。
+EMBLEM = (
+    "       ▄    ",
+    "  ▄██████▄  ",
+    " ██▀   █▀   ",
+    "   ▄█   ▄██ ",
+    "  ▀██████▀  ",
+    "    ▀       ",
+)
 INK = ("#d5ffaf", "#baf9b8", "#92efc1", PRIMARY, "#55cfb7", "#39acaa")
 
 
@@ -337,7 +347,9 @@ def welcome(width, height):
     lines = []
     if width >= 56 and height >= 20:
         lines.append(Text())
-        lines.extend(center(Text(row, color)) for row, color in zip(WORDMARK, INK))
+        for mark, row, color in zip(EMBLEM, WORDMARK, INK):
+            logo = Text(mark + "  ", color) if width >= 68 else Text()
+            lines.append(center(logo + Text(row, TEXT if width >= 68 else color)))
     else:
         lines.append(center(Text("◆ Sevolo", f"bold {PRIMARY}")))
     if width >= 33 and height >= 14:

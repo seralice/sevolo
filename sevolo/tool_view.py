@@ -36,7 +36,7 @@ class Entry:
 
     def heading(self):
         seconds = self.elapsed if self.elapsed is not None else time.monotonic() - self.started
-        return f"#{self.number}  {self.status} · {seconds:.1f}s"
+        return f"{self.status} · {seconds:.1f}s"
 
     def finish(self, result):
         status, color = "完成", ui.GREEN
@@ -56,17 +56,18 @@ class Entry:
                        elapsed=time.monotonic() - self.started)
 
     def summary(self, width):
-        body = Text(self.heading(), f"bold {self.color}")
-        body.append("  ·  F2 详情", ui.CYAN)
+        symbol = "✓" if self.color == ui.GREEN else "!" if self.color == ui.ORANGE else "×"
+        body = Text(f"{symbol} {self.heading()}", f"bold {self.color}")
         lines = self.output.splitlines()
         # 错误末行往往是异常类型或失败原因。
         count = min(len(lines), 3 if self.color != ui.GREEN else 2)
         preview = lines[-count:] if self.color == ui.RED else lines[:count]
+        if len(lines) > count:
+            body.append(f"  ·  另有 {len(lines) - count} 行", ui.MUTED)
+        body.append("  ·  F2 详情", ui.CYAN)
         for line in preview:
             body.append("\n" + clipped(line, width - 5), ui.TEXT if self.color != ui.GREEN else ui.MUTED)
-        if len(lines) > count:
-            body.append(f"\n另有 {len(lines) - count} 行", ui.MUTED)
-        return ui.Gutter(body, "   └ ", "     ", mark_style=self.color)
+        return ui.Gutter(body, "     ")
 
 
 class ToolView:
@@ -90,10 +91,15 @@ class ToolView:
                 entry = replace(entry, command=f"[{clean(label)}]\n{entry.command}")
             self.entries.append(entry)
         short = ui.first_line(clean(shown), 200)
-        prefix = f" #{entry.number}  " + (f"[{clean(label)}] " if label else "")
+        prefix = Text(f" #{entry.number}  ", ui.MUTED)
+        if label:
+            prefix.append(f"[{clean(label)}] ", ui.SECONDARY)
         if name == "bash":
-            prefix += "Bash  "
-        ui.console.print(Text("\n" + clipped(prefix + short, ui.console.width - 1), f"bold {ui.CYAN}"))
+            prefix.append("Bash  ", f"bold {ui.CYAN}")
+        prefix.append(short, ui.TEXT)
+        prefix.truncate(max(1, ui.console.width - 1), overflow="ellipsis")
+        ui.console.print()
+        ui.console.print(prefix)
         return entry
 
     def end(self, entry, result):
@@ -135,14 +141,14 @@ class ToolView:
         if not self._cache or self._cache[:2] != (entry, width):
             output = entry.output or ("等待结果…" if entry.elapsed is None else "（无输出）")
             lines = []
-            for style, value in [(ui.TEXT, entry.command), (ui.MUTED, output)]:
+            for style, value in [(ui.CYAN, entry.command), (ui.TEXT, output)]:
                 for line in Text(value).wrap(ui.console, width, overflow="fold"):
                     lines.append((style, "\n  " + line.plain))
             self._cache = (entry, width, lines)
         lines = self._cache[2]
         self.offset = max(0, min(self.offset, len(lines) - self.page_size))
         end = min(self.offset + self.page_size, len(lines))
-        heading = f"{entry.heading()}  {entry.title}"
-        footer = f"{self.offset + 1}–{end}/{len(lines)}  PgUp/Dn 翻页  F3/F4 上下条  F2 收起"
+        heading = f"#{entry.number}  {entry.title}    {entry.heading()}"
+        footer = f"{self.offset + 1}–{end}/{len(lines)}   F2 收起   PgUp/Dn 翻页   F3/F4 切换"
         return [(f"bold {entry.color}", "  " + clipped(heading, width)),
-                *lines[self.offset:end], (ui.CYAN, "\n  " + clipped(footer, width))]
+                *lines[self.offset:end], (ui.SECONDARY, "\n  " + clipped(footer, width))]

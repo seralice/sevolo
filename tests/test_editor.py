@@ -196,3 +196,31 @@ class InputTests(unittest.IsolatedAsyncioTestCase):
         self.pipe.send_text("\x1bt")
         await self.until(lambda: view.selected is None)
         self.assertEqual(self.repl.buffer.text, "draft")
+
+    async def test_continuous_input_rail(self):
+        self.repl.show_welcome = False
+        await self.send("\x1b[200~第一行\n第二行\n第三行\x1b[201~", "第一行\n第二行\n第三行")
+        for asking in (False, True):
+            self.repl.pending_ask = (threading.Event(), {}) if asking else None
+            renderer = self.repl.app.renderer
+            previous = renderer.last_rendered_screen
+            self.repl.app.invalidate()
+            await self.until(lambda: renderer.last_rendered_screen is not previous)
+            screen = renderer.last_rendered_screen
+            rail = [y for y in range(screen.height) if "class:rail" in screen.data_buffer[y][0].style]
+            self.assertEqual(len(rail), 6)
+            self.assertEqual(rail, list(range(rail[0], rail[-1] + 1)))
+            for y in rail:
+                self.assertEqual("class:rail.ask" in screen.data_buffer[y][0].style, asking)
+            self.assertEqual(screen.data_buffer[rail[1]][2].char, "❯")
+            self.assertIn("class:box", screen.data_buffer[rail[2]][2].style)
+
+    async def test_status_width(self):
+        from prompt_toolkit.data_structures import Size
+        from prompt_toolkit.formatted_text import fragment_list_width
+
+        self.repl.branch = "feat/" + "长分支" * 20
+        self.agent.cwd = self.agent.cwd / ("超长目录" * 20)
+        for width in (28, 40, 46, 56, 74, 80, 110):
+            with patch.object(self.repl.app.output, "get_size", return_value=Size(22, width)):
+                self.assertLessEqual(fragment_list_width(self.repl.status_text()), width)

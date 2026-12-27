@@ -245,6 +245,14 @@ python -m unittest discover -s tests -v
 右键通常只传文本，贴截图请用 Alt+V。Windows 可用 Pillow 或 PowerShell，macOS 取图需安装 Pillow，
 Linux 取图使用 wl-paste 或 xclip。SSH 会话读取远端剪贴板，无法访问本机截图时可传入远端图片路径。
 
+### 输入区与状态栏
+
+左侧色带贯穿输入框和模式行，等待确认时变为橙色。底部显示当前工作目录名和 Git 分支。
+上下文用量取自最近一次请求的输入与输出 token 总数。若知道模型窗口大小，可以在
+`~/.sevolo/config.json` 中加入 `"context_windows": {"my-model": 128000}`，
+把 `my-model` 换成实际模型名。匹配时显示占比，未配置时仅显示用量。
+`SEVOLO_MAX_CONTEXT` 仍只控制自动压缩阈值。
+
 ### 查看工具调用
 
 交互模式下，每次调用都有编号。滚动区保留命令摘要、耗时和结果，成功时预览前两行，失败时显示退出码和最后三行。主任务和子 Agent 共用编号，按开始顺序排列。
