@@ -1,0 +1,32 @@
+name: Sevolo live self-evolution
+on:
+  push:
+    branches: [feat/self-check-toolbox]
+    paths: [.github/workflows/sevolo-e2e.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  experiment:
+    if: github.repository == 'seralice/devagent' && github.actor == 'seralice' && github.ref == 'refs/heads/feat/self-check-toolbox'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: sevolo-e2e
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: docker build -t sevolo-live:local -f eval/self_evolution/Dockerfile .
+      - name: Run bounded Chat Completions experiment
+        env:
+          SEVOLO_API_KEY: ${{ secrets.SEVOLO_API_KEY }}
+          SEVOLO_BASE_URL: ${{ secrets.SEVOLO_BASE_URL }}
+          SEVOLO_MODEL: ${{ secrets.SEVOLO_MODEL }}
+        run: python3 -I eval/self_evolution/gateway.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sevolo-candidate
+          path: ${{ runner.temp }}/candidate.diff
+          retention-days: 2
+          if-no-files-found: ignore
