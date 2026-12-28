@@ -259,13 +259,14 @@ def change_package(action):
                 agent.kernel.reload()
                 ui.info("已刷新扩展和插件")
             else:
-                plugin_cli.operate(agent.kernel, action, arg.split())
+                plugin_cli.operate(agent.kernel, action, arg.split(maxsplit=1) if action=="deps" else arg.split())
         except (Exception, SystemExit) as exc:
             ui.error(f"插件操作失败 {exc!r}")
     return command
 
 
 COMMANDS = {
+    "/deps": (change_package("deps"), "准备插件依赖 /deps 包名@指纹 [本地目录]"),
     "/install": (change_package("install"), "下载 github:作者/仓库[@ref]，等待审查"),
     "/update": (change_package("update"), "获取新版本 /update 包名 [ref]"),
     "/remove": (change_package("remove"), "移除未使用的下载版本 /remove 包名@指纹"),

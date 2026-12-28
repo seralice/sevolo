@@ -12,7 +12,7 @@ license-files = ["LICENSE"]
 keywords = ["agent", "cli", "mcp", "bash"]
 description = "支持本地插件、并行协作与自举恢复的命令行 AI Agent"
 requires-python = ">=3.10"
-dependencies = ["openai>=1.40", "anthropic>=0.40", "prompt_toolkit>=3.0", "rich>=13"]
+dependencies = ["openai>=1.40", "anthropic>=0.40", "prompt_toolkit>=3.0", "rich>=13", "packaging>=23"]
 
 [project.urls]
 Repository = "https://github.com/seralice/sevolo"

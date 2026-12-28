@@ -1,6 +1,5 @@
-"""Per-agent plugin registrations. Trusted Python runs in-process, never in a sandbox."""
+"""Per-agent plugin registrations. API 2 packages use isolated workers."""
 
-import hashlib
 import json
 import re
 from collections import defaultdict
@@ -10,11 +9,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
 
-from sevolo import config, ui
+from sevolo import bundle, config, ui
 from sevolo.extensions import output_limit, permission_gate
 
 NAME = re.compile(r"[a-z][a-z0-9_-]{0,63}")
-API = 1
 
 
 @dataclass(frozen=True)
@@ -120,38 +118,62 @@ class LocalPackage:
     name: str
     path: Path
     requires: tuple
-    source: bytes
+    files: tuple
     digest: str
-    version: str = "local"
+    version: str
+    api: int
+    dependencies: tuple
+    pins: tuple
+
+    @property
+    def source(self):
+        return self.files[0][1]
 
     @classmethod
     def read(cls, path):
-        for item in (path, path / "sevolo.json", path / "plugin.py"):
-            if item.is_symlink() or (item != path and not item.is_file()):
-                raise ValueError("包目录和入口须为普通目录与文件")
-        manifest = (path / "sevolo.json").read_bytes()
-        data = json.loads(manifest)
+        manifest = bundle.read_file(path, "sevolo.json")
+        data = bundle.manifest(manifest)
         name = data["name"]
-        if (
-            not NAME.fullmatch(name)
-            or path.name != name
-            or type(data["api"]) is not int
-            or data["api"] != API
-        ):
-            raise ValueError("包名须匹配目录，api 须为 1")
+        if not NAME.fullmatch(name) or path.name != name:
+            raise ValueError("包名须匹配目录")
+        files = bundle.collect(data, manifest, lambda item: bundle.read_file(path, item))
         requires = data.get("requires", [])
-        if not isinstance(requires, list) or not all(
-            NAME.fullmatch(dep) and dep != name for dep in requires
-        ):
-            raise ValueError("requires 必须列出其他包名")
-        source = (path / "plugin.py").read_bytes()
-        digest = hashlib.sha256(manifest + b"\0" + source).hexdigest()
+        if not isinstance(requires, list):
+            raise ValueError("requires 须为插件列表")
+        pins = {}
+        for item in requires:
+            dep, sep, pin = item.partition("==")
+            if (
+                not NAME.fullmatch(dep)
+                or dep == name
+                or dep in pins
+                or sep
+                and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}", pin)
+            ):
+                raise ValueError("插件依赖无效或重复")
+            pins[dep] = pin
+        dependencies = ()
+        if "dependencies" in data:
+            from sevolo.plugin_deps import parse_lock
+
+            dependencies = parse_lock(data["dependencies"])
+        digest = bundle.fingerprint(manifest, files, data["api"])
         version = data.get("version", "local")
         if not isinstance(version, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}", version):
             raise ValueError("版本号无效")
-        return cls(name, path, tuple(requires), source, digest, version)
+        return cls(
+            name, path, tuple(pins), files, digest, version, data["api"], dependencies, tuple(pins.items())
+        )
 
     def setup(self, ctx):
+        for name, version in self.pins:
+            installed = ctx.agent.kernel.sources.get(name)
+            if version and (installed is None or installed.version != version):
+                raise ValueError(f"需要插件 {name}=={version}")
+        if self.api == 2:
+            from sevolo.plugin_sandbox import register
+
+            return register(self, ctx)
         # Execute exactly the entry bytes shown for approval, without stale .pyc files.
         module = _execute(self.path / "plugin.py", self.source)
         module.setup(ctx)
@@ -341,11 +363,14 @@ class Kernel:
             elif persist:
                 store.set_enabled(self.agent.cwd, ref, True)
             return
+        self._activate(self.resolve(ref), persist)
+
+    def resolve(self, ref):
         name, _, digest = ref.partition("@")
         matches = [pkg for pkg in self.discover().get(name, ()) if pkg.digest[:16] == digest]
         if len(matches) != 1:
             raise ValueError("包不存在、重名或内容有变，请用 /packages 核对路径与指纹")
-        self._activate(matches[0], persist)
+        return matches[0]
 
     def _activate(self, pkg, persist):
         from sevolo import plugin_store as store

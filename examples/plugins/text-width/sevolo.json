@@ -1,0 +1,10 @@
+{
+  "name": "text-width",
+  "api": 2,
+  "version": "1.0.0",
+  "entry": "width/main.py",
+  "files": ["width/measure.py", "width/labels.json"],
+  "dependencies": {
+    "wcwidth-0.2.13-py2.py3-none-any.whl": "3da69048e4540d84af32131829ff948f1e022c1c6bdb8d6102117aac784f6859"
+  }
+}

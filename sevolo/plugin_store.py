@@ -10,14 +10,14 @@ from pathlib import Path
 from urllib.parse import quote
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from sevolo import config
+from sevolo import bundle, config
 from sevolo.kernel import LocalPackage, NAME
 
 SHA = re.compile(r"[0-9a-f]{40}")
 GITHUB = re.compile(
     r"(?:github:|https://github\.com/)([A-Za-z0-9-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*)(?:@([A-Za-z0-9_./-]+))?"
 )
-MAX_FILE = 1024 * 1024
+MAX_FILE = bundle.MAX_FILE
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -93,18 +93,23 @@ def install(source, *, expected=None):
     if not SHA.fullmatch(sha) or (SHA.fullmatch(ref) and ref != sha):
         raise ValueError("GitHub 提交不匹配")
     manifest = _fetch_file(base, sha, prefix + "sevolo.json")
-    name = json.loads(manifest)["name"]
+    data = bundle.manifest(manifest)
+    name = data["name"]
     if not NAME.fullmatch(name) or name in BUILTINS or (expected and expected != name):
         raise ValueError("包名无效、已保留或与原版本不同")
-    source_bytes = _fetch_file(base, sha, prefix + "plugin.py")
-    compile(source_bytes, "plugin.py", "exec")
+    files = bundle.collect(data, manifest, lambda item: _fetch_file(base, sha, prefix + item))
+    if data["api"] == 1:
+        compile(files[0][1], "plugin.py", "exec")
     root = config.HOME_DIR / "installed"
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     with tempfile.TemporaryDirectory(dir=root) as tmp:
         path = Path(tmp) / name
         path.mkdir(mode=0o700)
         (path / "sevolo.json").write_bytes(manifest)
-        (path / "plugin.py").write_bytes(source_bytes)
+        for item, content in files:
+            target = path / item
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(content)
         pkg = LocalPackage.read(path)
         for existing, info in installed():
             if existing.name != name:
@@ -259,8 +264,12 @@ def remove(cwd, ref, active):
         raise ValueError("不能移除当前版本，请先停用或切换版本")
     if matches(pkg, state.get("previous")):
         raise ValueError("此版本仍用于回滚，请先保留")
-    expected = {"plugin.py", "sevolo.json", "origin.json"}
-    if {p.name for p in pkg.path.iterdir()} != expected:
+    expected = {pkg.path / "sevolo.json", pkg.path / "origin.json"}
+    for item, _ in pkg.files:
+        target = pkg.path / item
+        expected.add(target)
+        expected.update(parent for parent in target.parents if pkg.path in parent.parents)
+    if set(pkg.path.rglob("*")) != expected or any(path.is_symlink() for path in expected):
         raise ValueError("目录包含其他文件，未移除")
     with tempfile.TemporaryDirectory(dir=config.HOME_DIR) as tmp:
         pkg.path.rename(Path(tmp) / name)

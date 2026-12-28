@@ -1,6 +1,6 @@
 # Providers, frontends and plugin versions
 
-Read tool-development for the local package layout. A package exposes setup(ctx) in plugin.py. Declare api 1, a unique name, an optional version string and requires in sevolo.json. The package registers during enable, including when no model or UI is running. Defer network activity and client construction until needed. See examples/plugins/offline-demo in the source checkout.
+This guide covers trusted API 1 code. Read bundles for sandboxed API 2 packages. A package exposes setup(ctx) in plugin.py. Declare api 1, a unique name, an optional version string and requires in sevolo.json. The package registers during enable, including when no model or UI is running. Defer network activity and client construction until needed. See examples/plugins/offline-demo in the source checkout.
 
 ## Providers
 
@@ -14,7 +14,7 @@ Register ctx.ui.frontend("preview", run). Interactive startup selects SEVOLO_UI,
 
 ## Distribution and review
 
-Use sevolo plugin install github:owner/repo[/directory][@ref] for a public repository. The installer resolves one commit and downloads only sevolo.json and plugin.py. Keep each below 1 MiB and the entry self-contained. Install and update never execute the entry. User approval runs trusted Python with full process access. The digest covers both files, excluding imported code. Avoid hidden dependencies.
+Use sevolo plugin install github:owner/repo[/directory][@ref] for a public repository. The installer resolves one commit and downloads sevolo.json plus the declared files. API 1 uses only plugin.py. Keep each below 1 MiB and the entry self-contained. Install and update never execute the entry. User approval runs trusted Python with full process access. The digest covers both files, excluding imported code. Avoid hidden dependencies.
 
 Show the user sevolo plugin versions NAME and the code to review. The user chooses sevolo plugin enable NAME@FINGERPRINT. The CLI stores the path and full digest under ~/.sevolo/activations. Project approvals are specific to the working directory. Global and downloaded packages apply across projects. The CLI restores matching approvals in dependency order. Missing or changed files require review. Use /enable NAME@FINGERPRINT --session or /disable NAME --session for a temporary interactive change.
 

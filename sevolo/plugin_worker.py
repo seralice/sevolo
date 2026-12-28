@@ -1,0 +1,100 @@
+"""Standalone sandbox entry point. Only standard library imports before confinement."""
+
+import ctypes
+import errno
+import importlib
+import json
+from pathlib import Path
+import resource
+import sys
+
+
+def confine():
+    for key, limit in [
+        (resource.RLIMIT_CORE, 0),
+        (resource.RLIMIT_AS, 256 * 1024**2),
+        (resource.RLIMIT_CPU, 3),
+        (resource.RLIMIT_NOFILE, 32),
+        (resource.RLIMIT_FSIZE, 256 * 1024),
+    ]:
+        resource.setrlimit(key, (limit, limit))
+    # No exec, clone, networking, IPC, ptrace, mounts or system management.
+    lib = ctypes.CDLL("libseccomp.so.2")
+    lib.seccomp_init.restype = ctypes.c_void_p
+    ctx = ctypes.c_void_p(lib.seccomp_init(0x50000 | errno.EPERM))
+    if not ctx:
+        raise RuntimeError
+    allowed = """
+        read write readv writev close lseek pread64 fstat newfstatat fstatat64 stat lstat statx
+        open openat getdents64 readlink readlinkat getcwd access faccessat faccessat2
+        brk mmap mprotect munmap mremap madvise futex getrandom
+        rt_sigaction rt_sigprocmask rt_sigreturn sigaltstack
+        getpid getppid gettid getuid geteuid getgid getegid uname
+        clock_gettime gettimeofday time clock_nanosleep nanosleep select pselect6 sched_yield
+        exit exit_group
+    """
+    for name in allowed.split():
+        nr = lib.seccomp_syscall_resolve_name(name.encode("ascii"))
+        if nr >= 0 and lib.seccomp_rule_add(ctx, 0x7FFF0000, nr, 0):
+            raise RuntimeError
+    if lib.seccomp_load(ctx):
+        raise RuntimeError
+    lib.seccomp_release(ctx)
+
+
+class Widgets:
+    def __init__(self):
+        self.items = []
+
+    def badge(self, callback):
+        self.items.append(["badge", callback()])
+
+    def status(self, callback):
+        self.items.append(["status", callback()])
+
+    def panel(self, callback):
+        self.items.append(["panel", callback()])
+
+
+class Context:
+    def __init__(self):
+        self.ui = Widgets()
+        self.tools = []
+        self.commands = []
+        self.handlers = {}
+
+    def _register(self, key, fn):
+        if key in self.handlers or not callable(fn):
+            raise ValueError
+        self.handlers[key] = fn
+
+    def tool(self, spec, fn):
+        self._register(("tool", spec["name"]), fn)
+        self.tools.append(spec)
+
+    def command(self, name, fn, description):
+        self._register(("command", name), fn)
+        self.commands.append([name, description])
+
+
+def main():
+    confine()
+    sys.path.append("/app")
+    sys.path.extend(str(path) for path in sorted(Path("/wheels").glob("*.whl")))
+    request = json.loads(sys.stdin.buffer.read())
+    out = sys.stdout.buffer
+    sys.stdout = sys.stderr
+    try:
+        ctx = Context()
+        importlib.import_module(request["entry"]).setup(ctx)
+        if request["op"] == "describe":
+            reply = [ctx.tools, ctx.commands, ctx.ui.items]
+        else:
+            reply = ctx.handlers[request["op"], request["name"]](request["args"])
+        out.write(json.dumps({"result": reply}, allow_nan=False).encode())
+    except BaseException:
+        out.write(b'{"error":true}')
+
+
+if __name__ == "__main__":
+    main()

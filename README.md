@@ -71,7 +71,42 @@ Anthropic 协议会手动设置 `cache_control` 断点：静态的系统提示�
 
 默认挂载六个包。Swarm 仍要用 `/swarm on` 或 `--swarm` 开启派发。`/swarm off` 保留管理命令，`/disable swarm` 会一起移除该包的工具、提示和命令。`/enable swarm` 恢复包后可重新开启派发。有子任务运行时请先等待结束。基础包始终启用。
 
-#### 创建一个本地包
+#### 多文件沙箱包（API 2）
+
+新工具可以打包成多个 Python 模块，使用相对导入并携带 JSON、文本等资源。见[终端列宽示例](examples/plugins/text-width)。目录名须与清单中的包名相同。
+
+```text
+text-width/
+├── sevolo.json
+└── width/
+    ├── main.py
+    ├── measure.py
+    └── labels.json
+```
+
+```json
+{
+  "name": "text-width",
+  "api": 2,
+  "version": "1.0.0",
+  "entry": "width/main.py",
+  "files": ["width/measure.py", "width/labels.json"],
+  "dependencies": {
+    "wcwidth-0.2.13-py2.py3-none-any.whl": "3da69048e4540d84af32131829ff948f1e022c1c6bdb8d6102117aac784f6859"
+  }
+}
+```
+
+1. 在支持用户命名空间的 Linux 上准备 Bubblewrap（需要 `/usr/bin/bwrap` 支持 `--disable-userns`）和 `libseccomp.so.2`。沙箱无法启动时拒绝加载。其他平台仍可用原有 CLI 和可信插件。
+2. 运行 `sevolo plugin install github:seralice/sevolo/examples/plugins/text-width@refactor/plugin-kernel`。也可以把示例目录复制到项目的 `.sevolo/packages/`，用 `sevolo plugin list` 查看指纹。
+3. 审查清单、源码和依赖来源，使用输出里的实际指纹执行 `sevolo plugin deps text-width@指纹`，再运行 `sevolo plugin enable text-width@指纹`。在交互终端输入 `/width 你好`，结果为 `4 列`。
+4. 离线准备可用 `sevolo plugin deps 包名@指纹 本地wheel目录`。交互命令为 `/deps`。没有 Python 依赖时跳过此步骤。
+
+**依赖与版本。** `requires` 列出须先启用的插件，支持 `["workspace", "helper==1.2.0"]`。插件间只检查启用关系和版本。Python 库在 `dependencies` 中逐个锁定文件名与 SHA256，包括传递依赖。仅支持可从 zip 直接导入的纯 Python wheel，最多 16 个，每个最多 8 MiB，合计最多 32 MiB。依赖管理器检查版本约束和 Python 兼容性，拒绝源码构建、原生扩展、URL 依赖和 extras。缓存位于 `~/.sevolo/wheels/`，各包只看见自己锁定的依赖。启用和重启只校验缓存，不自动联网或修改宿主 Python 环境。
+
+**隔离范围。** 注册和每次调用都在新的沙箱进程执行，包文件只读。进程使用独立命名空间和系统调用白名单，不挂载工作区和用户目录，不传递宿主密钥，禁止联网和创建子进程。每次调用限制为 5 秒墙钟时间、3 秒 CPU 时间、256 MiB 地址空间，JSON 输入与输出各限 256 KiB。工具接收参数字典，斜杠命令接收参数文本，两者都返回文本。支持静态徽章、状态和面板。传入的参数对插件可见，返回内容仍可能影响模型。完整开发示例见 `/guide bundles`。
+
+#### 可信本地包（API 1）
 
 在项目的 `.sevolo/packages/hello/` 或全局的 `~/.sevolo/packages/hello/` 下创建两个文件。清单 `sevolo.json` 中的名称要与目录一致。
 
@@ -124,13 +159,13 @@ SEVOLO_API=offline SEVOLO_UI=preview sevolo
 | 切回上次核准且文件仍在的版本 | `sevolo plugin rollback 包名` 或 `/plugin-rollback 包名`。单独的 `/rollback` 用于源码快照 |
 | 停用和移除 | `sevolo plugin disable 包名`，然后 `sevolo plugin remove 包名@指纹`。保留用于回滚的版本 |
 
-支持公开 GitHub 仓库的根目录或子目录。安装器将分支或标签解析到一个提交，只下载 `sevolo.json` 和 `plugin.py`，每个文件最多 1 MiB。清单可声明 `"version": "1.0.0"`。安装器不执行入口，也不安装依赖。
+支持公开 GitHub 仓库的根目录或子目录。安装器将分支或标签解析到一个提交，下载清单和列出的文件。API 1 使用固定入口 `plugin.py`。API 2 支持最多 64 个代码与资源文件，单文件最多 1 MiB，含清单总计最多 8 MiB。入口和所有声明文件的路径与内容都计入指纹。清单可声明 `"version": "1.0.0"`。安装器不执行入口，也不安装依赖。
 
 #### Provider 和界面
 
-包可用 `ctx.provider` 注册协议，用 `ctx.ui.frontend` 提供交互界面，或通过 `badge`、`status`、`panel` 给终端添加文字。启用后，用 `/api` 或 `SEVOLO_API` 选择协议，用 `SEVOLO_UI` 选择交互界面。也可在 `~/.sevolo/config.json` 设置 `api` 和 `ui`。新界面只接管交互入口，单次任务和管道输入继续使用原流程。子 Agent 为选中的协议创建独立实例，不继承外部包的界面、命令和工具。开发接口见 `/guide plugins`。
+可信的 API 1 包可用 `ctx.provider` 注册协议，用 `ctx.ui.frontend` 提供交互界面，或通过 `badge`、`status`、`panel` 给终端添加文字。启用后，用 `/api` 或 `SEVOLO_API` 选择协议，用 `SEVOLO_UI` 选择交互界面。也可在 `~/.sevolo/config.json` 设置 `api` 和 `ui`。新界面只接管交互入口，单次任务和管道输入继续使用原流程。子 Agent 为选中的协议创建独立实例，不继承外部包的界面、命令和工具。开发接口见 `/guide plugins`。
 
-**只运行可信代码。** Python 插件与 CLI 共用进程及用户权限。指纹仅覆盖清单和入口，不能验证作者、导入的其他模块或外部资源。注册回滚只撤销框架管理的注册和显式清理操作，无法撤销任意文件写入。旧式 `extensions/*.py` 仍会自动执行，请先审查项目。更多接口见 `/guide tool-development`。
+**仅在信任作者和代码时启用 API 1。** 这类插件与 CLI 共用进程及用户权限。指纹仅覆盖清单和入口，不能验证作者、导入的其他模块或外部资源。注册回滚只撤销框架管理的注册和显式清理操作，无法撤销任意文件写入。旧式 `extensions/*.py` 仍会自动执行，请先审查项目。更多接口见 `/guide tool-development`。
 
 ### 生命周期钩子
 
@@ -390,6 +425,7 @@ Sevolo 将长期经验和对话历史分开。全局经验放在 `~/.sevolo/memo
 | `/guide architecture` | 源码地图与模块边界 |
 | `/guide self-development` | 确认修改目标、保留已有改动、建立验证基线 |
 | `/guide tool-development` | 选择工具、技能或扩展，判断项目和全局作用域 |
+| `/guide bundles` | 编写多文件沙箱插件、锁定依赖与测试自举 |
 | `/guide plugins` | 注册模型协议和界面，管理插件版本与持久授权 |
 | `/guide verification` | 验证分级、失败处理和独立恢复 |
 
