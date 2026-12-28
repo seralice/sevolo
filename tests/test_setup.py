@@ -55,14 +55,13 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(config.read_config()["mcp_servers"], saved["mcp_servers"])
         self.assertEqual(config.read_config()["model"], "existing")
 
-    def test_setup_keeps_swarm_budget_and_role_limits(self):
+    def test_setup_keeps_swarm_roles_and_history_settings(self):
         roles = {"explorer": {"model": "light", "max_turns": 7}}
         self.write({"model": "existing", "api_key": "old-key", "swarm_roles": roles,
-                    "swarm_max_tokens": 3_000_000, "compress_tool_history": True})
+                    "compress_tool_history": True})
         result = self.run_wizard(["", "", "", "", "y"])
         for cfg in (result, config.load_config()):
             self.assertEqual(cfg["swarm_roles"], roles)
-            self.assertEqual(cfg["swarm_max_tokens"], 3_000_000)
             self.assertTrue(cfg["compress_tool_history"])
 
     def test_environment_overrides_are_not_written(self):

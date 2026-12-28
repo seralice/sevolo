@@ -176,7 +176,6 @@ def make_child(agent, label, extra_system, max_steps, sub):
     if sub.model:
         config["model"] = sub.model
     child = Agent(config, agent.cwd)
-    child.shared_budget = sub.budget
     child.write_paths = sub.paths
     child.is_worker = True
     child.label = label

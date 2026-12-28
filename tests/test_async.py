@@ -75,7 +75,8 @@ class AsyncTests(unittest.TestCase):
         with patch("sevolo.agent.make_provider", return_value=a.provider):
             self.assertEqual(a.run_task("task"), "integrated")
         self.assertEqual(sum(m.get("source") == "subagent" for m in a.messages), 1)
-        self.assertEqual(a.shared_budget.used, 18)
+        self.assertEqual(a.usage["input"] + a.usage["output"], 11)
+        self.assertEqual(a.subagents.items[0].tokens(), 7)
         self.assertFalse(a.subagents.active())
 
     def test_evidence_registers_only_requested_fresh_lines(self):
@@ -136,19 +137,33 @@ class AsyncTests(unittest.TestCase):
         )
         self.assertFalse((self.root / "b").exists())
 
-    def test_budget_and_role_restrictions(self):
-        self.a.config["swarm_max_tokens"] = 3
-        self.a.provider.complete.return_value = providers.assistant(
-            "",
-            [{"id": "r", "name": "read", "args": {"path": "missing"}}],
-            providers.make_usage(2, 1),
-        )
-        self.assertIn("预算", self.a.run_task("task"))
-        self.assertEqual(self.a.provider.complete.call_count, 1)
-        self.assertEqual(self.a.messages[-1]["role"], "tool")
-        self.assertIn("预算", self.call("spawn_agent", task="test"))
-        self.assertFalse(self.a.subagents.items)
-        self.a.config.clear()
+    def test_swarm_continues_past_old_limit_and_ignores_legacy_config(self):
+        for cfg in ({}, {"swarm_max_tokens": 1}):
+            with self.subTest(config=cfg):
+                a = Agent(cfg, self.root)
+                a.swarm_mode = True
+                a.max_steps = 90
+                a.provider.complete.side_effect = [
+                    providers.assistant(
+                        "",
+                        [{"id": "r", "name": "spawn_agent", "args": {"task": "probe"}}],
+                        providers.make_usage(5_000_000, 1),
+                    ),
+                    providers.assistant("done", [], providers.make_usage(2, 1)),
+                    providers.assistant("done", [], providers.make_usage(2, 1)),
+                ]
+                child = Mock()
+                child.complete.return_value = providers.assistant(
+                    "report", [], providers.make_usage(3, 1)
+                )
+                with patch("sevolo.agent.make_provider", return_value=child):
+                    self.assertEqual(a.run_task("continue"), "done")
+                self.assertGreater(a.usage["input"], 5_000_000)
+                self.assertEqual(a.subagents.items[0].tokens(), 4)
+                self.assertFalse(a.limited)
+                self.assertFalse(a.pending_reports())
+
+    def test_role_restrictions(self):
         with patch.object(Agent, "run_task", return_value="ok"):
             for role, limit in [("reviewer", 12), ("verifier", 15)]:
                 b = Agent({}, self.root)
@@ -197,18 +212,8 @@ class AsyncTests(unittest.TestCase):
             self.assertEqual(a.run_task("task"), "summary")
         self.assertEqual(a.provider.complete.call_count, 2)
         self.assertFalse(a.provider.complete.call_args.args[-1])
-        self.assertEqual(a.shared_budget.used, 15)
+        self.assertEqual(a.usage["input"] + a.usage["output"], 11)
+        self.assertEqual(a.subagents.items[0].tokens(), 4)
         self.assertEqual(a.subagents.items[0].max_steps, 1)
         self.assertFalse(a.pending_reports())
         self.assertIn("proof", str(a.messages))
-
-    def test_budget_rolls_over_only_on_new_task(self):
-        a = self.a
-        a.config["swarm_max_tokens"] = 2
-        a.provider.complete.return_value = providers.assistant(
-            "ok", [], providers.make_usage(1, 1)
-        )
-        self.assertEqual(a.run_task("first"), "ok")
-        self.assertIn("预算", a.run_task())
-        self.assertEqual(a.run_task("second"), "ok")
-        self.assertEqual(a.provider.complete.call_count, 2)

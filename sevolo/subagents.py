@@ -37,7 +37,6 @@ class Subagent:
         # Snapshot permissions before the child thread starts, even if the user toggles Plan later.
         self.read_only = getattr(manager.owner, "plan_mode", False) or role in ("explorer", "verifier", "reviewer")
         self.paths = frozenset()
-        self.budget = getattr(manager.owner, "shared_budget", None)
         self.model = None
         self.brief = brief
         self.max_steps = max_steps

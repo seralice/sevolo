@@ -1,7 +1,6 @@
-"""Single-task scheduling, scoped writes and per-task usage for Swarm."""
+"""Asynchronous scheduling and scoped writes for Swarm."""
 
 import re
-import threading
 from pathlib import Path
 
 from sevolo import plan
@@ -9,7 +8,6 @@ from sevolo.extensions.output_limit import MAX_OUTPUT
 from sevolo.file_tools import LINE, TEXT
 
 DEFAULT_TURNS = {"explorer": 10, "worker": 30, "reviewer": 12, "verifier": 15}
-DEFAULT_TOKENS = 5_000_000
 
 
 def spec(tool, description, required=(), **properties):
@@ -73,25 +71,6 @@ TOOLS = [
 ]
 
 
-class Budget:
-    """Admission threshold. Already issued requests still report their full usage."""
-
-    def __init__(self, config):
-        self.limit = config.get("swarm_max_tokens", DEFAULT_TOKENS)
-        if type(self.limit) is not int or self.limit < 1:
-            raise ValueError("swarm_max_tokens 应为正整数")
-        self.used = 0
-        self.lock = threading.Lock()
-
-    def charge(self, usage):
-        with self.lock:
-            self.used += usage.get("input", 0) + usage.get("output", 0)
-
-    def exhausted(self):
-        with self.lock:
-            return self.used >= self.limit
-
-
 def settings(agent, role):
     config = getattr(agent, "config", {}).get("swarm_roles", {}).get(role, {})
     turns = config.get("max_turns", DEFAULT_TURNS[role])
@@ -134,8 +113,6 @@ def start(agent, args):
     from sevolo import swarm
 
     manager = agent.subagents
-    if agent.shared_budget and agent.shared_budget.exhausted():
-        return "共享 Token 预算已用完"
     if len(manager.active()) >= swarm.MAX_WORKERS:
         return "已达到并发上限，请等待已有任务"
     role = args.get("role", "explorer")

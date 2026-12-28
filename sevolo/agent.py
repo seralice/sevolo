@@ -121,7 +121,6 @@ class Agent:
         self.evidence_lock = threading.Lock()
         self.evidence = []
         self.limited = False
-        self.shared_budget = None
         self.current_step = 0     # 当前第几步，侧栏和 /agents 显示用
         self.trace_sink = None    # 子 Agent 的界面回调：(kind, text) -> None
         self.step_sink = None     # 子 Agent 每进入一步的回调：(step) -> None
@@ -239,8 +238,6 @@ class Agent:
                     ui.error(f"[扩展 {f.name} 加载失败，已跳过] {e!r}")
 
     def add_usage(self, usage):
-        if self.shared_budget:
-            self.shared_budget.charge(usage)
         for k in usage:
             self.usage[k] += usage[k]
 
@@ -331,8 +328,6 @@ class Agent:
         if self.swarm_mode and not self.is_worker:
             if self.config.get("swarm_legacy_tools") is True:
                 if name == "swarm":
-                    if self._spent():
-                        return "共享 Token 预算已用完"
                     return swarm.run(self, args)
                 if name == "agent_send":
                     name = "send_message"
@@ -382,8 +377,6 @@ class Agent:
 
     def run_task(self, task=None):
         self.limited = False
-        if not self.is_worker and task is not None:
-            self.shared_budget = coordination.Budget(self.config) if self.swarm_mode else None
         try:
             return self._run_task(task)
         except BaseException:
@@ -400,9 +393,6 @@ class Agent:
             return False
         self.collect_reports()
         return True
-
-    def _spent(self):
-        return self.shared_budget and self.shared_budget.exhausted()
 
     def _run_task(self, task=None):
         """Agent loop：调用模型 → 执行它要的命令 → 把结果喂回去，直到模型不再调用工具。
@@ -430,11 +420,7 @@ class Agent:
             if step and self.take_steering and not self.is_worker:
                 for content in self.take_steering():
                     self.messages.append({"role": "user", "source": "human", "content": content})
-            if self._spent():
-                break
             self.emit("turn_start", step)
-            if self._spent():
-                break
             reply = self.call_model(system)
             self.messages.append(reply)
             self.save_session()
@@ -487,11 +473,8 @@ class Agent:
             self.check_cancel()
             self.limited = True
             self._join_pending()
-            if self._spent():
-                answer = "共享 Token 预算已达到，任务可能未完成。"
-            else:
-                answer = self.summarize(system)
-                answer_streamed = self.last_streamed
+            answer = self.summarize(system)
+            answer_streamed = self.last_streamed
         self.last_answer_streamed = answer_streamed
         self.save_session()
         self.emit("agent_end", answer)
