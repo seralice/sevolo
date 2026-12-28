@@ -2,6 +2,8 @@
 
 import json
 from pathlib import Path
+import socket
+import time
 import subprocess
 import sys
 import sysconfig
@@ -70,13 +72,60 @@ def command(stage):
     ]
 
 
-def invoke(pkg, wheels, op="describe", name=None, args=None):
-    entry = "bundle." + pkg.files[0][0][:-3].replace("/", ".")
-    entry = entry.removesuffix(".__init__")
-    data = json.dumps(dict(entry=entry, op=op, name=name, args=args), allow_nan=False).encode()
-    if len(data) > MAX_IO:
+def _frame(value, limit=MAX_IO):
+    data = json.dumps(value, allow_nan=False).encode() + b"\n"
+    if len(data) > limit:
         raise ValueError("沙箱请求过大")
-    with tempfile.TemporaryDirectory(prefix="sevolo-box-") as tmp, tempfile.TemporaryFile() as output:
+    return data
+
+
+def _exchange(sock, proc, request, broker):
+    from sevolo.plugin_access import MAX_REQUESTS
+
+    deadline = time.monotonic() + TIMEOUT
+
+    def remaining():
+        budget = deadline - time.monotonic()
+        if budget <= 0:
+            raise TimeoutError
+        return budget
+
+    for index in range(MAX_REQUESTS + 1):
+        sock.settimeout(remaining())
+        sock.sendall(request)
+        raw = bytearray()
+        while not raw.endswith(b"\n"):
+            sock.settimeout(remaining())
+            chunk = sock.recv(65536)
+            if not chunk or len(raw) + len(chunk) > MAX_IO:
+                raise ValueError("沙箱进程异常退出或响应过大，请检查运行环境与资源限制")
+            raw.extend(chunk)
+        try:
+            packet = json.loads(raw)
+        except (ValueError, RecursionError):
+            raise ValueError("沙箱协议错误") from None
+        if not isinstance(packet, dict):
+            break
+        if packet.keys() == {"result"}:
+            if proc.wait(timeout=remaining()) == 0:
+                return packet["result"]
+            break
+        if not broker or packet.keys() != {"request", "value"} or index == MAX_REQUESTS:
+            break
+        # Only the host chooses the plugin identity, project, role and operation.
+        start = time.monotonic()
+        value = broker.request(packet["request"], packet["value"])
+        deadline += time.monotonic() - start
+        request = _frame({"result": value})
+    raise ValueError("沙箱插件执行失败或请求格式无效")
+
+
+def invoke(pkg, wheels, op="describe", name=None, args=None, *, broker=None):
+    entry = ("bundle." + pkg.files[0][0][:-3].replace("/", ".")).removesuffix(".__init__")
+    data = _frame(
+        dict(entry=entry, op=op, name=name, args=args), 8 * 1024**2 if op == "provider" else MAX_IO
+    )
+    with tempfile.TemporaryDirectory(prefix="sevolo-box-") as tmp:
         stage = Path(tmp)
         (stage / "empty").mkdir()
         (stage / "wheels").mkdir()
@@ -86,32 +135,32 @@ def invoke(pkg, wheels, op="describe", name=None, args=None):
             target.write_bytes(content)
         for filename, content in wheels:
             (stage / "wheels" / filename).write_bytes(content)
-        try:
-            proc = subprocess.run(
-                command(stage),
-                input=data,
-                stdout=output,
-                stderr=subprocess.DEVNULL,
-                env={"LC_ALL": "C.UTF-8"},
-                cwd="/",
-                timeout=TIMEOUT,
-            )
-        except subprocess.TimeoutExpired:
-            raise ValueError("沙箱调用超时") from None
-        except OSError:
-            raise ValueError("无法启动插件沙箱") from None
-        if proc.returncode:
-            raise ValueError(
-                "插件沙箱启动或运行失败，请检查 Bubblewrap、用户命名空间、libseccomp 和资源限制"
-            )
-        output.seek(0)
-        raw = output.read(MAX_IO + 1)
-    try:
-        if len(raw) <= MAX_IO:
-            return json.loads(raw)["result"]
-    except (ValueError, KeyError, TypeError, RecursionError):
-        pass
-    raise ValueError("沙箱插件执行失败或返回格式无效")
+        parent, child = socket.socketpair()
+        with parent, child:
+            try:
+                proc = subprocess.Popen(
+                    command(stage),
+                    stdin=child,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    env={"LC_ALL": "C.UTF-8"},
+                    cwd="/",
+                )
+            except OSError:
+                raise ValueError("无法启动插件沙箱") from None
+            child.close()
+            try:
+                return _exchange(parent, proc, data, broker)
+            except (TimeoutError, subprocess.TimeoutExpired):
+                raise ValueError("沙箱调用超时") from None
+            except PermissionError:
+                raise
+            except OSError:
+                raise ValueError("沙箱通信失败") from None
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                proc.wait()
 
 
 def text(value):
@@ -121,20 +170,27 @@ def text(value):
 
 
 def register(pkg, ctx):
+    from sevolo.plugin_access import Broker
+    from sevolo.plugin_adapters import ProviderFactory, frontend
     from sevolo.plugin_deps import load
 
     wheels = load(pkg)
-    tools, commands, widgets = invoke(pkg, wheels)
-    if len(tools) + len(commands) + len(widgets) > 64:
+
+    tools, commands, widgets, protocols, interfaces = invoke(pkg, wheels)
+
+    def call(op, name, args):
+        return invoke(pkg, wheels, op, name, args, broker=Broker(ctx.agent, pkg, op))
+
+    if len(tools) + len(commands) + len(widgets) + len(protocols) + len(interfaces) > 64:
         raise ValueError("沙箱插件注册项过多")
     for spec in tools:
         name = spec["name"]
         spec["description"] = text(spec["description"])
-        ctx.tool(spec, lambda args, n=name: text(invoke(pkg, wheels, "tool", n, args)))
+        ctx.tool(spec, lambda args, n=name: text(call("tool", n, args)))
     for name, description in commands:
 
         def run(agent, arg, n=name):
-            ui.plain(text(invoke(pkg, wheels, "command", n, arg)))
+            ui.plain(text(call("command", n, arg)))
 
         ctx.command(name, run, text(description))
     for slot, label in widgets:
@@ -142,3 +198,7 @@ def register(pkg, ctx):
             raise ValueError("沙箱 UI 项无效")
         value = text(label)
         getattr(ctx.ui, slot)(lambda v=value: v)
+    for name in protocols:
+        ctx.provider(name, ProviderFactory(ctx.agent, pkg, wheels, name))
+    for name in interfaces:
+        ctx.ui.frontend(name, frontend(call, name))

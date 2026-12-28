@@ -104,7 +104,38 @@ text-width/
 
 **依赖与版本。** `requires` 列出须先启用的插件，支持 `["workspace", "helper==1.2.0"]`。插件间只检查启用关系和版本。Python 库在 `dependencies` 中逐个锁定文件名与 SHA256，包括传递依赖。仅支持可从 zip 直接导入的纯 Python wheel，最多 16 个，每个最多 8 MiB，合计最多 32 MiB。依赖管理器检查版本约束和 Python 兼容性，拒绝源码构建、原生扩展、URL 依赖和 extras。缓存位于 `~/.sevolo/wheels/`，各包只看见自己锁定的依赖。启用和重启只校验缓存，不自动联网或修改宿主 Python 环境。
 
-**隔离范围。** 注册和每次调用都在新的沙箱进程执行，包文件只读。进程使用独立命名空间和系统调用白名单，不挂载工作区和用户目录，不传递宿主密钥，禁止联网和创建子进程。每次调用限制为 5 秒墙钟时间、3 秒 CPU 时间、256 MiB 地址空间，JSON 输入与输出各限 256 KiB。工具接收参数字典，斜杠命令接收参数文本，两者都返回文本。支持静态徽章、状态和面板。传入的参数对插件可见，返回内容仍可能影响模型。完整开发示例见 `/guide bundles`。
+**隔离范围。** 注册和每次调用都在新的沙箱进程执行，包文件只读。进程使用独立命名空间和系统调用白名单，不挂载工作区和用户目录，不传递宿主密钥，禁止联网和创建子进程。每次执行限制为 5 秒（宿主授权和服务等待另计）、3 秒 CPU 时间、256 MiB 地址空间。单条 JSON 消息最多 256 KiB，Provider 输入上限为 8 MiB。工具接收参数字典，斜杠命令接收参数文本，两者都返回文本。支持静态徽章、状态和面板。传入的参数对插件可见，返回内容仍可能影响模型。完整开发示例见 `/guide bundles`。
+
+#### 沙箱 Provider 与交互界面
+
+[离线回声示例](examples/plugins/sandbox-demo)同时注册了协议和界面。它不需要模型密钥。可以把目录复制到项目的 `.sevolo/packages/sandbox-demo/`，或运行下面的安装命令。
+
+```bash
+sevolo plugin install github:seralice/sevolo/examples/plugins/sandbox-demo@refactor/plugin-kernel
+sevolo plugin versions sandbox-demo
+```
+
+核对源码和权限后，用输出中的实际指纹运行 `sevolo plugin enable sandbox-demo@指纹`。在含有可公开测试内容的 `note.txt` 的目录启动交互终端。
+
+```bash
+SEVOLO_API=box-echo SEVOLO_UI=box-ui sevolo
+```
+
+输入 `?` 显示帮助，普通文本会回显。输入 `note` 时宿主询问是否允许读取该文件一次。使用 `/grant sandbox-demo@指纹 read:note.txt` 可以记住选择，`/revoke sandbox-demo` 撤销该包在当前项目的全部授权。插件启用与权限授权分开管理。
+
+- `ctx.provider(name, complete)` 每次接收模型名、系统提示和对话历史，返回整轮文本或结构化回答。**只选择可信任其处理对话内容的 Provider**。配置密钥和 SDK 客户端留在宿主。沙箱协议暂不支持流式输出。会话标题在本地生成，避免后台重复调用插件。
+- `ctx.ui.frontend(name, render)` 接收启动、输入、任务结果事件，可返回文字、提示符、菜单状态和动作。终端、权限确认、斜杠命令和任务快照由宿主处理，只有用户输入原文能提交任务。
+
+在 API 2 清单中通过 `"permissions": ["read:note.txt"]` 等声明权限。插件在回调中通过 `ctx.request(权限, 可选文本)` 按需申请。每次调用最多 8 次申请，其中模型请求最多 1 次。
+
+| 权限示例 | 授权范围 |
+|---|---|
+| `read:note.txt`、`create:out.txt` | 读取或新建指定项目文件，UTF-8，最多 64 KiB。拒绝覆盖、隐藏路径和链接 |
+| `get:https://example.org/status`、`post:https://example.org/data` | 精确匹配方法和公网 HTTPS 路径，禁止重定向和查询串。只发送插件提供的请求体，使用宿主配置的代理 |
+| `model:chat:example` | 通过内置协议调用指定模型，可能计费。提供文本只发送该提示，Provider 省略文本时会转发本轮上下文 |
+| `agent-tools` | **高权限**。允许 Provider 提出包括 Bash 在内的 Agent 工具调用，仍受角色、计划模式及危险命令检查约束。必须显式持久授权 |
+
+`/packages` 可查看权限状态。授权记录绑定工作目录、包路径和完整指纹。非交互任务和插件斜杠命令需要事先授权。也可用 `sevolo plugin grant 包名@指纹 权限` 或 `sevolo plugin revoke 包名 [权限]`。拒绝会中止本次回调，撤销对后续请求生效。授权联网可能把已读取的内容发送到外部，请按最小范围授权。完整接口见 `/guide sandbox`。
 
 #### 可信本地包（API 1）
 
@@ -425,6 +456,7 @@ Sevolo 将长期经验和对话历史分开。全局经验放在 `~/.sevolo/memo
 | `/guide architecture` | 源码地图与模块边界 |
 | `/guide self-development` | 确认修改目标、保留已有改动、建立验证基线 |
 | `/guide tool-development` | 选择工具、技能或扩展，判断项目和全局作用域 |
+| `/guide sandbox` | 沙箱 Provider、交互式界面和权限管理 |
 | `/guide bundles` | 编写多文件沙箱插件、锁定依赖与测试自举 |
 | `/guide plugins` | 注册模型协议和界面，管理插件版本与持久授权 |
 | `/guide verification` | 验证分级、失败处理和独立恢复 |

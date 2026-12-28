@@ -1,6 +1,6 @@
 # Providers, frontends and plugin versions
 
-This guide covers trusted API 1 code. Read bundles for sandboxed API 2 packages. A package exposes setup(ctx) in plugin.py. Declare api 1, a unique name, an optional version string and requires in sevolo.json. The package registers during enable, including when no model or UI is running. Defer network activity and client construction until needed. See examples/plugins/offline-demo in the source checkout.
+This guide covers trusted API 1 code. Read bundles and sandbox for isolated API 2 providers and frontends. A package exposes setup(ctx) in plugin.py. Declare api 1, a unique name, an optional version string and requires in sevolo.json. The package registers during enable, including when no model or UI is running. Defer network activity and client construction until needed. See examples/plugins/offline-demo in the source checkout.
 
 ## Providers
 

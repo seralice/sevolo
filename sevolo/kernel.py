@@ -124,6 +124,7 @@ class LocalPackage:
     api: int
     dependencies: tuple
     pins: tuple
+    permissions: tuple
 
     @property
     def source(self):
@@ -157,12 +158,23 @@ class LocalPackage:
             from sevolo.plugin_deps import parse_lock
 
             dependencies = parse_lock(data["dependencies"])
+        from sevolo.plugin_access import declarations
+
         digest = bundle.fingerprint(manifest, files, data["api"])
         version = data.get("version", "local")
         if not isinstance(version, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}", version):
             raise ValueError("版本号无效")
         return cls(
-            name, path, tuple(pins), files, digest, version, data["api"], dependencies, tuple(pins.items())
+            name,
+            path,
+            tuple(pins),
+            files,
+            digest,
+            version,
+            data["api"],
+            dependencies,
+            tuple(pins.items()),
+            declarations(data),
         )
 
     def setup(self, ctx):

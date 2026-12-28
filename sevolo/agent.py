@@ -139,7 +139,10 @@ class Agent:
                 # Borrow only the selected protocol factory, never the parent's commands or UI.
                 api = config.get("api")
                 if api and api not in self.kernel.providers():
+                    from sevolo.plugin_adapters import ProviderFactory
                     factory = parent.kernel.providers()[api]
+                    if isinstance(factory, ProviderFactory):
+                        factory = factory.bind(self)
                     self.kernel.mount("inherited", lambda ctx: ctx.provider(api, factory))
             elif restore_plugins:
                 self.kernel.restore()
@@ -289,14 +292,22 @@ class Agent:
             system = self.emit("request_prompt", system, messages=messages)
         # 子 Agent 并行跑时共用同一个终端，转圈和流式输出会互相打架，所以只有主 Agent 用
         sink = self.stream_sink if not self.is_worker and callable(getattr(self.provider, "stream", None)) else None
-        with (nullcontext() if self.is_worker else ui.thinking()):
+        from sevolo.plugin_adapters import Provider as SandboxProvider
+        sandboxed = isinstance(self.provider, SandboxProvider)
+        # Rich refreshes its live status while console.input waits, hiding permission prompts.
+        quiet = self.is_worker or (sandboxed and self.interactive and self.kernel.active_ui != "terminal")
+        with (nullcontext() if quiet else ui.thinking()):
             if sink is not None:
                 try:
                     reply = wait_interruptibly(self.provider.stream, system, messages, tools, allow_tools, sink)
                 finally:
                     sink.end()
             else:
-                reply = wait_interruptibly(self.provider.complete, system, messages, tools, allow_tools)
+                if sandboxed:
+                    # The sandbox host owns prompts and must stop issuing requests on cancellation.
+                    reply = self.provider.complete(system, messages, tools, allow_tools)
+                else:
+                    reply = wait_interruptibly(self.provider.complete, system, messages, tools, allow_tools)
         self.last_streamed = sink is not None
         self.add_usage(reply["usage"])
         self.context_tokens = reply["usage"]["input"] + reply["usage"]["output"]

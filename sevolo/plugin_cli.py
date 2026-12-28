@@ -10,6 +10,8 @@ USAGE = """用法：sevolo plugin 操作 [参数]
   install github:作者/仓库[/子目录][@ref]    下载并校验，等待审查
   update 包名 [ref]          并排下载新版本，默认取 GitHub HEAD
   deps 包名@指纹 [本地目录]   从 PyPI 或本地校验并缓存锁定的纯 Python 依赖
+  grant 包名@指纹 权限        仅在当前项目授权该版本
+  revoke 包名 [权限]          撤销当前项目的一项或全部权限
   enable 包名@指纹           审查后启用此版本并记住选择
   disable 包名               停用并取消下次自动加载
   rollback 包名              切回上次核准的版本
@@ -52,6 +54,15 @@ def show(kernel, name=None, *, saved_only=False):
             elif store.matches(pkg, state.get("previous")):
                 status = "可回滚"
             describe(pkg, origins.get(pkg.path), status)
+            if pkg.permissions:
+                from sevolo.plugin_access import granted
+
+                allowed = granted(kernel.agent.cwd, pkg)
+                for rule in pkg.permissions:
+                    warning = "（可调用包括 Bash 在内的 Agent 工具）" if rule == "agent-tools" else ""
+                    if rule.startswith("model:"):
+                        warning = "（可能计费）"
+                    ui.plain(("已授权 " if rule in allowed else "待授权 ") + rule + warning)
     ui.info(
         "主进程插件具有全部用户权限。沙箱插件接收调用参数。审查代码后用 /enable 包名@指纹 启用，临时使用加 --session。"
     )
@@ -60,6 +71,18 @@ def show(kernel, name=None, *, saved_only=False):
 def operate(kernel, action, args, *, saved_only=False):
     if action in ("list", "versions") and len(args) <= 1:
         return show(kernel, args[0] if args else None, saved_only=saved_only)
+    if action == "grant" and len(args) == 2:
+        from sevolo.plugin_access import grant
+
+        grant(kernel.agent.cwd, kernel.resolve(args[0]), args[1])
+        ui.info("已在当前项目授权 " + args[1])
+        return
+    if action == "revoke" and len(args) in (1, 2):
+        from sevolo.plugin_access import revoke
+
+        revoke(kernel.agent.cwd, *args)
+        ui.info("已撤销当前项目授权")
+        return
     if action == "deps" and len(args) in (1, 2):
         from sevolo.plugin_deps import load
 
@@ -91,6 +114,8 @@ def operate(kernel, action, args, *, saved_only=False):
     else:
         raise ValueError(USAGE)
     describe(pkg, next(info for p, info in store.installed() if p == pkg), "已下载，启用状态未变")
+    if pkg.permissions:
+        ui.info(f"用 sevolo plugin versions {pkg.name} 查看申请的权限。启用不会自动授权。")
     if pkg.dependencies:
         ui.info(f"审查依赖后运行 sevolo plugin deps {pkg.name}@{pkg.digest[:16]}")
     ui.info(f"审查代码后运行 sevolo plugin enable {pkg.name}@{pkg.digest[:16]}")

@@ -4,6 +4,7 @@ import ctypes
 import errno
 import importlib
 import json
+import os
 from pathlib import Path
 import resource
 import sys
@@ -43,8 +44,12 @@ def confine():
 
 
 class Widgets:
-    def __init__(self):
+    def __init__(self, context):
+        self.context = context
         self.items = []
+
+    def frontend(self, name, render):
+        self.context._register(("frontend", name), render)
 
     def badge(self, callback):
         self.items.append(["badge", callback()])
@@ -58,7 +63,7 @@ class Widgets:
 
 class Context:
     def __init__(self):
-        self.ui = Widgets()
+        self.ui = Widgets(self)
         self.tools = []
         self.commands = []
         self.handlers = {}
@@ -67,6 +72,13 @@ class Context:
         if key in self.handlers or not callable(fn):
             raise ValueError
         self.handlers[key] = fn
+
+    def provider(self, name, complete):
+        self._register(("provider", name), complete)
+
+    def request(self, rule, value=None):
+        send({"request": rule, "value": value})
+        return json.loads(sys.stdin.buffer.readline())["result"]
 
     def tool(self, spec, fn):
         self._register(("tool", spec["name"]), fn)
@@ -77,23 +89,34 @@ class Context:
         self.commands.append([name, description])
 
 
+def send(packet):
+    data = memoryview(json.dumps(packet, allow_nan=False).encode() + b"\n")
+    while data:
+        data = data[os.write(0, data) :]
+
+
 def main():
     confine()
     sys.path.append("/app")
     sys.path.extend(str(path) for path in sorted(Path("/wheels").glob("*.whl")))
-    request = json.loads(sys.stdin.buffer.read())
-    out = sys.stdout.buffer
+    request = json.loads(sys.stdin.buffer.readline())
     sys.stdout = sys.stderr
     try:
         ctx = Context()
         importlib.import_module(request["entry"]).setup(ctx)
         if request["op"] == "describe":
-            reply = [ctx.tools, ctx.commands, ctx.ui.items]
+            reply = [
+                ctx.tools,
+                ctx.commands,
+                ctx.ui.items,
+                [n for kind, n in ctx.handlers if kind == "provider"],
+                [n for kind, n in ctx.handlers if kind == "frontend"],
+            ]
         else:
             reply = ctx.handlers[request["op"], request["name"]](request["args"])
-        out.write(json.dumps({"result": reply}, allow_nan=False).encode())
+        send({"result": reply})
     except BaseException:
-        out.write(b'{"error":true}')
+        send({"error": True})
 
 
 if __name__ == "__main__":

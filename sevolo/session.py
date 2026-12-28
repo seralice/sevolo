@@ -106,6 +106,8 @@ class Session:
 
     def suggest_title(self, provider, content):
         """后台只更新发起请求的会话，不把标题写入聊天记录。"""
+        if getattr(provider, "allow_background_title", True) is False:
+            return
         if isinstance(content, list):
             content = " ".join(b["text"] for b in content if b.get("type") == "text")
         prompt = content.strip()[:600]

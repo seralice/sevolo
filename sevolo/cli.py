@@ -101,7 +101,7 @@ def run_session(agent, config, args):
         agent.interactive = True
         try:
             agent.kernel.run_ui(config.get("ui", "terminal"), run_one)
-        except ValueError as exc:
+        except (ValueError, PermissionError) as exc:
             sys.exit(str(exc))
     else:
         ui.banner(agent)

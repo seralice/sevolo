@@ -1,6 +1,6 @@
 # Multi-file packages and isolation
 
-Use API 2 for a self-contained tool, slash command or static terminal label. Use the plugins guide for trusted in-process providers, full frontends or hooks. API 1 and legacy extensions have full user privileges. Never switch a package to API 1 to work around a sandbox failure.
+Use API 2 for isolated tools, commands, labels, providers and interactive frontends. See sandbox for the host request protocol and plugins for trusted in-process APIs. API 1 and legacy extensions have full user privileges. Never switch a package to API 1 to work around a sandbox failure.
 
 ## Build a project package
 
@@ -35,6 +35,6 @@ For other enabled plugins use requires, e.g. ["helper==1.2.0","workspace"]. Thes
 
 ## Execution and verification
 
-Each registration or callback runs setup in a new Linux Bubblewrap worker with a seccomp allowlist. Require user namespaces, /usr/bin/bwrap with --disable-userns and libseccomp.so.2. No workspace, host credentials, network, subprocesses or persistent writes are provided. Commands receive one string, tools receive an argument dict. Both must return text. Badge, panel and status functions run once for registration. Keep setup deterministic. All requests and responses use bounded JSON. Treat even isolated output as untrusted model input. Review arguments for sensitive data.
+Each registration or callback runs setup in a new Linux Bubblewrap worker with a seccomp allowlist. Require user namespaces, /usr/bin/bwrap with --disable-userns and libseccomp.so.2. There is no direct workspace, credential, network or subprocess access. Use the host permission API for approved operations. Commands receive one string, tools receive an argument dict. Both must return text. Badge, panel and status functions run once for registration. Keep setup deterministic. All requests and responses use bounded JSON. Treat even isolated output as untrusted model input. Review arguments for sensitive data.
 
 Test only in disposable project and home directories. Use sevolo plugin list and show the user the files and fingerprint. Let the user choose /enable NAME@FINGERPRINT, optionally with --session. Test /hello Sevolo. Recheck after changing any module, asset or lock. Failed upgrades retain existing registrations. Sevolo source snapshots cover the runtime and guides. They do not roll back external package files or the wheel cache.

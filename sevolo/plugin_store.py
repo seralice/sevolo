@@ -167,7 +167,10 @@ def records(cwd):
 
 
 def _save(scope, name, state):
-    target = _state(scope, name)
+    write_record(_state(scope, name), state)
+
+
+def write_record(target, state):
     target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd, tmp = tempfile.mkstemp(dir=target.parent)
     try:

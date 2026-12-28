@@ -1,0 +1,7 @@
+{
+  "name": "sandbox-demo",
+  "api": 2,
+  "version": "1.0.0",
+  "files": ["screen.py"],
+  "permissions": ["read:note.txt"]
+}
