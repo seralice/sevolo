@@ -91,8 +91,11 @@ def cmd_model(agent, arg):
 
 def cmd_api(agent, arg):
     # 切换协议，保留历史（内部消息格式与协议无关）
-    if arg not in PROVIDERS:
-        ui.error(f"不支持的协议，请在 {' / '.join(PROVIDERS)} 中选择")
+    choices = agent.kernel.providers() if hasattr(agent, "kernel") else PROVIDERS
+    if not arg:
+        ui.info("可用协议 " + " / ".join(choices))
+    elif arg not in choices:
+        ui.error(f"不支持的协议，请在 {' / '.join(choices)} 中选择")
     else:
         agent.switch_model(api=arg)
         ui.info(f"已切换协议为：{arg}")
@@ -247,47 +250,34 @@ def available(agent):
             **{"/" + name: entry for name, entry in _swarm_commands.items()}}
 
 
-def cmd_packages(agent, arg):
-    kernel = agent.kernel
-    for name in kernel.builtins:
-        state = "已启用" if name in kernel.plugins else "已停用"
-        ui.plain(f"{name} · 内置 · {state}")
-    found = kernel.discover()
-    for name, active in kernel.sources.items():
-        if active not in found.get(name, ()):
-            ui.plain(f"{name}@{active.digest[:16]} · 仍在运行，磁盘版本已变化 · {active.path}")
-    for name, packages in found.items():
-        for pkg in packages:
-            state = "已启用" if kernel.sources.get(name) == pkg else "待核对"
-            ui.plain(f"{name}@{pkg.digest[:16]} · {state} · {pkg.path}")
-    ui.info("本地包能以当前用户权限执行 Python。请先审查源码，再输入 /enable 包名@指纹。仅本次会话生效。")
-
-
 def change_package(action):
+    from sevolo import plugin_cli
+
     def command(agent, arg):
         try:
-            if action == "enable":
-                agent.kernel.enable(arg)
-                ui.info(f"已启用 {arg}")
-            elif action == "disable":
-                agent.kernel.disable(arg)
-                ui.info(f"已停用 {arg}")
-            else:
+            if action == "reload":
                 agent.kernel.reload()
                 ui.info("已刷新扩展和插件")
+            else:
+                plugin_cli.operate(agent.kernel, action, arg.split())
         except (Exception, SystemExit) as exc:
             ui.error(f"插件操作失败 {exc!r}")
     return command
 
 
 COMMANDS = {
-    "/packages": (cmd_packages, "查看内置包和本地插件的来源及指纹"),
+    "/install": (change_package("install"), "下载 github:作者/仓库[@ref]，等待审查"),
+    "/update": (change_package("update"), "获取新版本 /update 包名 [ref]"),
+    "/remove": (change_package("remove"), "移除未使用的下载版本 /remove 包名@指纹"),
+    "/versions": (change_package("versions"), "查看各版本 /versions [包名]"),
+    "/plugin-rollback": (change_package("rollback"), "切回上次核准的包版本"),
+    "/packages": (change_package("list"), "查看内置包和本地插件的来源及指纹"),
     "/enable": (change_package("enable"), "启用内置包或已审查的本地包"),
-    "/disable": (change_package("disable"), "停用当前会话的包"),
+    "/disable": (change_package("disable"), "停用包，临时操作加 --session"),
     "/reload": (change_package("reload"), "刷新扩展和已授权的本地包"),
     "/help": (cmd_help, "显示所有命令"),
     "/model": (cmd_model, "查看或切换模型，例：/model gpt-4o"),
-    "/api": (cmd_api, "切换协议：chat / responses / anthropic"),
+    "/api": (cmd_api, "查看或切换已启用的协议，例：/api chat"),
     "/effort": (cmd_effort, "思考强度：none / low / medium / high / xhigh / max / default"),
     "/usage": (cmd_usage, "查看本次会话的 token 和缓存统计"),
     "/new": (cmd_new, "新开一个会话，旧会话保留可用 /resume 找回"),

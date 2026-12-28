@@ -24,7 +24,7 @@ Use a package for a model tool, slash command or related hooks. Create .sevolo/p
 
 Register only during setup. ctx.on(event, fn) uses the events below. ctx.prompt(fn) wraps before_agent_start. ctx.on_cleanup(fn) unwinds resources in reverse order on failure, replacement, disable or exit. Tool functions take an argument dict and return text. Use ctx.agent for this agent only. Do not patch global registries.
 
-Test in a disposable directory with a mocked provider. Show the user the files and /packages output. Only the user should enable reviewed code with /enable name@fingerprint. Never enable a package on their behalf. An edit requires fresh review. /disable name removes contributions. New packages run as trusted Python and can access credentials. Only the manifest and entry are fingerprinted. External side effects need explicit cleanup.
+Test in a disposable directory with a mocked provider. Show the user the files and /packages output. Only the user should enable reviewed code with /enable name@fingerprint. Never enable a package on their behalf. CLI activation persists by default. Append --session for temporary interactive changes. Read the plugins guide for provider, UI and version management. An edit requires fresh review. /disable name removes contributions. New packages run as trusted Python and can access credentials. Only the manifest and entry are fingerprinted. External side effects need explicit cleanup.
 
 ## Legacy extensions
 

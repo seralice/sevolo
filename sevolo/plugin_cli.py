@@ -1,0 +1,105 @@
+"""Shared management operations for the terminal and the offline-capable CLI."""
+
+import sys
+from pathlib import Path
+
+from sevolo import config, plugin_store as store, ui
+
+USAGE = """用法：sevolo plugin 操作 [参数]
+  list | versions [包名]      查看来源、版本、提交和启用指纹
+  install github:作者/仓库[/子目录][@ref]    下载并校验，等待审查
+  update 包名 [ref]          并排下载新版本，默认取 GitHub HEAD
+  enable 包名@指纹           审查后启用此版本并记住选择
+  disable 包名               停用并取消下次自动加载
+  rollback 包名              切回上次核准的版本
+  remove 包名@指纹           移除未使用的下载版本"""
+
+
+def describe(pkg, origin=None, status="待核对"):
+    source = f" · {origin['repo']}@{origin['commit']}" if origin else ""
+    ui.plain(f"{pkg.name}@{pkg.digest[:16]} · {pkg.version} · {status}{source} · {pkg.path}")
+
+
+def show(kernel, name=None, *, saved_only=False):
+    records = store.records(kernel.agent.cwd)
+    for key in kernel.builtins:
+        if not name or name == key:
+            saved = records.get(key, (None, {}))[1].get("enabled", True)
+            enabled = saved if saved_only else key in kernel.plugins
+            status = "已启用" if enabled else "已停用"
+            if saved != enabled:
+                status += " · 下次启用" if saved else " · 下次停用"
+            ui.plain(f"{key} · 内置 · {status}")
+    found = kernel.discover()
+    origins = {p.path: info for p, info in store.installed()}
+    for key, active in kernel.sources.items():
+        if (not name or key == name) and active not in found.get(key, ()):
+            describe(active, status="仍在运行，磁盘版本已变化")
+    for key, versions in found.items():
+        if name and key != name:
+            continue
+        state = records.get(key, (None, {}))[1]
+        for pkg in versions:
+            status = "已启用" if kernel.sources.get(key) == pkg else "待核对"
+            if state.get("enabled") and store.matches(pkg, state.get("current")):
+                status = "已启用 · 下次加载" if status == "已启用" else "已记录 · 下次加载"
+            elif store.matches(pkg, state.get("previous")):
+                status = "可回滚"
+            describe(pkg, origins.get(pkg.path), status)
+    ui.info("插件可使用当前用户的全部权限。审查代码后用 /enable 包名@指纹 启用，临时使用加 --session。")
+
+
+def operate(kernel, action, args, *, saved_only=False):
+    if action in ("list", "versions") and len(args) <= 1:
+        return show(kernel, args[0] if args else None, saved_only=saved_only)
+    if action in ("enable", "disable") and (len(args) == 1 or len(args) == 2 and args[1] == "--session"):
+        persistent = len(args) == 1
+        if action == "enable":
+            kernel.enable(args[0], persist=persistent)
+            ui.info(f"已启用 {args[0]}")
+        else:
+            kernel.disable(args[0], persist=persistent)
+            ui.info(f"已停用 {args[0]}")
+        return
+    if action == "rollback" and len(args) == 1:
+        kernel.rollback(args[0])
+        ui.info(f"已切回 {args[0]} 上一版本")
+        return
+    if action == "remove" and len(args) == 1:
+        store.remove(kernel.agent.cwd, args[0], kernel.sources)
+        ui.info(f"已移除 {args[0]}")
+        return
+    if action == "install" and len(args) == 1:
+        pkg = store.install(args[0])
+    elif action == "update" and len(args) in (1, 2):
+        pkg = store.update(*args)
+    else:
+        raise ValueError(USAGE)
+    describe(pkg, next(info for p, info in store.installed() if p == pkg), "已下载，启用状态未变")
+    ui.info(f"审查代码后运行 sevolo plugin enable {pkg.name}@{pkg.digest[:16]}")
+
+
+def main(args):
+    if not args or args[0] in ("help", "-h", "--help"):
+        print(USAGE)
+        return 0
+    from sevolo.agent import Agent
+
+    agent = None
+    try:
+        if "--session" in args:
+            raise ValueError("--session 仅用于交互会话")
+        agent = Agent(
+            dict(config.DEFAULTS),
+            Path.cwd(),
+            manage_only=True,
+            restore_plugins=args[0] in ("enable", "rollback"),
+        )
+        operate(agent.kernel, args[0], args[1:], saved_only=True)
+        return 0
+    except (Exception, SystemExit) as exc:
+        print(f"插件操作失败 {exc}", file=sys.stderr)
+        return 1
+    finally:
+        if agent is not None:
+            agent.kernel.close()

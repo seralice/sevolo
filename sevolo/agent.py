@@ -92,11 +92,11 @@ def wait_interruptibly(fn, *args):
 
 
 class Agent:
-    def __init__(self, config, cwd):
+    def __init__(self, config, cwd, *, parent=None, restore_plugins=False, manage_only=False):
         self.config = config  # api / model / base_url / api_key
         self.cwd = cwd
         self.files = file_tools.Files(cwd)
-        self.provider = make_provider(config)
+        self.provider = None
         self.messages = []  # 内部格式的对话历史，见 providers.py
         self.handlers = defaultdict(list)
         self.usage = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}  # 整个会话累计
@@ -132,8 +132,39 @@ class Agent:
         self.last_bash_ok = False
         self.pending_lesson = None
         self.tool_view = None
-        self.kernel = Kernel(self)
         self.take_steering = None  # 交互主循环提供，子 Agent 仍使用自己的 inbox
+        self.kernel = Kernel(self)
+        try:
+            if parent is not None:
+                # Borrow only the selected protocol factory, never the parent's commands or UI.
+                api = config.get("api")
+                if api and api not in self.kernel.providers():
+                    factory = parent.kernel.providers()[api]
+                    self.kernel.mount("inherited", lambda ctx: ctx.provider(api, factory))
+            elif restore_plugins:
+                self.kernel.restore()
+            if not manage_only:
+                self.provider = self._provider(config)
+        except BaseException:
+            self.kernel.close()
+            raise
+
+    @staticmethod
+    def builtin_provider(settings):
+        return make_provider(settings)
+
+    def _provider(self, settings):
+        protocol = settings.get("api", "chat")
+        factory = self.kernel.providers().get(protocol)
+        if factory is None:
+            raise ValueError(f"协议 {protocol!r} 不可用，请检查已启用的插件")
+        try:
+            provider = factory(dict(settings))
+        except (Exception, SystemExit) as exc:
+            raise ValueError(f"无法初始化协议 {protocol!r}，请检查模型配置（{type(exc).__name__}）") from None
+        if not callable(getattr(provider, "complete", None)):
+            raise ValueError(f"协议 {protocol!r} 缺少 complete 方法")
+        return provider
 
     def switch_model(self, api=None, model=None, effort=None):
         """换协议、模型或思考强度：只重建 provider。对话历史是内部格式，不用改。协议名不对时抛 ValueError，原配置不变。"""
@@ -144,7 +175,7 @@ class Agent:
             new["model"] = model
         if effort:
             new["effort"] = None if effort == "default" else effort
-        self.provider = make_provider(new)
+        self.provider = self._provider(new)
         self.config = new
 
     # ---------- 观察：给侧栏和 /agent 用的轨迹 ----------
@@ -257,9 +288,9 @@ class Agent:
         if allow_tools:
             system = self.emit("request_prompt", system, messages=messages)
         # 子 Agent 并行跑时共用同一个终端，转圈和流式输出会互相打架，所以只有主 Agent 用
-        sink = self.stream_sink if not self.is_worker else None
+        sink = self.stream_sink if not self.is_worker and callable(getattr(self.provider, "stream", None)) else None
         with (nullcontext() if self.is_worker else ui.thinking()):
-            if sink is not None and hasattr(self.provider, "stream"):
+            if sink is not None:
                 try:
                     reply = wait_interruptibly(self.provider.stream, system, messages, tools, allow_tools, sink)
                 finally:

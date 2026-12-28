@@ -24,6 +24,34 @@ class Tool:
     enabled: Callable[[], bool] | None = None
 
 
+class UI:
+    """Plugins contribute plain text or register a complete interactive frontend."""
+
+    def __init__(self, ctx):
+        self._ctx = ctx
+        self.widgets = defaultdict(list)
+        self.frontends = {}
+
+    def frontend(self, name, run):
+        self._ctx._check(run)
+        if not NAME.fullmatch(name) or name in self.frontends:
+            raise ValueError(f"界面名称无效或重复 {name}")
+        self.frontends[name] = run
+
+    def _widget(self, slot, fn):
+        self._ctx._check(fn)
+        self.widgets[slot].append(fn)
+
+    def status(self, fn):
+        self._widget("status", fn)
+
+    def panel(self, fn):
+        self._widget("panel", fn)
+
+    def badge(self, fn):
+        self._widget("badge", fn)
+
+
 class Context:
     """One registration transaction and its cleanup stack."""
 
@@ -33,6 +61,8 @@ class Context:
         self.requires = tuple(requires)
         self.hooks = defaultdict(list)
         self.tools = {}
+        self.providers = {}
+        self.ui = UI(self)
         self.commands = {}
         self._cleanup = []
         self._sealed = False
@@ -60,6 +90,12 @@ class Context:
         json.dumps(spec, allow_nan=False)
         self.tools[name] = Tool(deepcopy(spec), fn, enabled)
 
+    def provider(self, name, factory):
+        self._check(factory)
+        if not NAME.fullmatch(name) or name in self.providers:
+            raise ValueError(f"协议名称无效或重复 {name}")
+        self.providers[name] = factory
+
     def command(self, name, fn, description):
         self._check(fn)
         if not NAME.fullmatch(name) or "/" + name in self.commands or not isinstance(description, str):
@@ -86,6 +122,7 @@ class LocalPackage:
     requires: tuple
     source: bytes
     digest: str
+    version: str = "local"
 
     @classmethod
     def read(cls, path):
@@ -109,7 +146,10 @@ class LocalPackage:
             raise ValueError("requires 必须列出其他包名")
         source = (path / "plugin.py").read_bytes()
         digest = hashlib.sha256(manifest + b"\0" + source).hexdigest()
-        return cls(name, path, tuple(requires), source, digest)
+        version = data.get("version", "local")
+        if not isinstance(version, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}", version):
+            raise ValueError("版本号无效")
+        return cls(name, path, tuple(requires), source, digest, version)
 
     def setup(self, ctx):
         # Execute exactly the entry bytes shown for approval, without stale .pyc files.
@@ -131,6 +171,7 @@ class Kernel:
         from sevolo.packages import BUILTINS, REQUIRED
 
         self.agent = agent
+        self.active_ui = None
         self.builtins = BUILTINS
         self.required = REQUIRED
         self._reserved_tools = set()
@@ -143,7 +184,7 @@ class Kernel:
             self._reserved_tools.update(self.plugins[name].tools)
             self._reserved_commands.update(self.plugins[name].commands)
 
-    def mount(self, name, setup, requires=()):
+    def mount(self, name, setup, requires=(), *, commit=None):
         from sevolo.commands import COMMANDS
 
         missing = set(requires) - self.plugins.keys()
@@ -172,8 +213,14 @@ class Kernel:
                     tools.update(other.tools)
                     commands.update(other.commands)
             conflicts = (tools & ctx.tools.keys()) | (commands & ctx.commands.keys())
+            for other in self.plugins.values():
+                if other is not old:
+                    conflicts.update(other.providers.keys() & ctx.providers.keys())
+                    conflicts.update(other.ui.frontends.keys() & ctx.ui.frontends.keys())
             if conflicts:
                 raise ValueError("名称冲突 " + ", ".join(sorted(conflicts)))
+            if commit:
+                commit(ctx)
         except BaseException:
             ctx.close()
             raise
@@ -181,19 +228,68 @@ class Kernel:
         if old:
             old.close()
 
+    def providers(self):
+        return {name: fn for ctx in self.plugins.values() for name, fn in ctx.providers.items()}
+
+    def frontends(self):
+        return {name: fn for ctx in self.plugins.values() for name, fn in ctx.ui.frontends.items()}
+
+    def run_ui(self, name, run_one):
+        run = self.frontends().get(name)
+        if run is None:
+            raise ValueError(f"未启用界面 {name}")
+        self.active_ui = name
+        try:
+            return run(self.agent, run_one)
+        finally:
+            self.active_ui = None
+
+    def render(self, slot):
+        lines = []
+        for ctx in tuple(self.plugins.values()):
+            for fn in ctx.ui.widgets.get(slot, ()):
+                try:
+                    text = fn()
+                    if text:
+                        for line in text.splitlines()[:4]:
+                            clean = "".join(c for c in line[:256] if c.isprintable()).strip()
+                            if clean:
+                                lines.append(clean)
+                except (Exception, SystemExit):
+                    # Avoid crashing the renderer or printing on every refresh.
+                    continue
+        return lines
+
+    def _in_use(self, name):
+        ctx = self.plugins[name]
+        return (
+            self.agent.provider is not None
+            and self.agent.config.get("api") in ctx.providers
+            or self.active_ui in ctx.ui.frontends
+        )
+
     def _check_removal(self, name):
+        if self._in_use(name):
+            raise ValueError("请先切换正在使用的协议或界面")
         if self.agent.subagents and self.agent.subagents.active():
             raise ValueError("请等待后台子任务结束")
         for other in self.plugins.values():
             if name in other.requires:
                 raise ValueError(f"请先停用依赖它的 {other.name}")
 
-    def disable(self, name):
+    def disable(self, name, *, persist=False):
+        from sevolo import plugin_store as store
+
+        if persist and name not in self.plugins and name in store.records(self.agent.cwd):
+            store.set_enabled(self.agent.cwd, name, False)
+            return
         if name not in self.plugins:
             raise ValueError("该包未启用")
         if name in self.required:
             raise ValueError(f"{name} 是基础包，须保持启用")
         self._check_removal(name)
+        if persist:
+            store.set_enabled(self.agent.cwd, name, False)
         ctx = self.plugins.pop(name)
         self.sources.pop(name, None)
         try:
@@ -225,30 +321,101 @@ class Kernel:
                     found[package.name].append(package)
                 except Exception as exc:
                     ui.error(f"无法读取 {path} {exc!r}")
+        from sevolo.plugin_store import installed
+
+        for pkg, _ in installed():
+            if pkg.name not in self.builtins:
+                found[pkg.name].append(pkg)
         return found
 
-    def enable(self, ref):
+    def enable(self, ref, *, persist=False):
+        from sevolo import plugin_store as store
+
         if ref in self.builtins:
             if ref not in self.plugins:
-                self.mount(ref, self.builtins[ref])
+                self.mount(
+                    ref,
+                    self.builtins[ref],
+                    commit=(lambda _: store.set_enabled(self.agent.cwd, ref, True)) if persist else None,
+                )
+            elif persist:
+                store.set_enabled(self.agent.cwd, ref, True)
             return
         name, _, digest = ref.partition("@")
-        packages = self.discover().get(name, [])
-        if len(packages) != 1 or digest != packages[0].digest[:16]:
+        matches = [pkg for pkg in self.discover().get(name, ()) if pkg.digest[:16] == digest]
+        if len(matches) != 1:
             raise ValueError("包不存在、重名或内容有变，请用 /packages 核对路径与指纹")
-        pkg = packages[0]
-        self.mount(name, pkg.setup, pkg.requires)
-        self.sources[name] = pkg
+        self._activate(matches[0], persist)
+
+    def _activate(self, pkg, persist):
+        from sevolo import plugin_store as store
+
+        def pin(ctx):
+            store.pin(self.agent.cwd, pkg, ctx)
+
+        if self.sources.get(pkg.name) == pkg:
+            if persist:
+                pin(self.plugins[pkg.name])
+            return
+        self.mount(pkg.name, pkg.setup, pkg.requires, commit=pin if persist else None)
+        self.sources[pkg.name] = pkg
+
+    def rollback(self, name):
+        from sevolo import plugin_store as store
+
+        _, state = store.records(self.agent.cwd).get(name, (None, {}))
+        for pkg in self.discover().get(name, ()):
+            if store.matches(pkg, state.get("previous")):
+                self._activate(pkg, True)
+                return
+        raise ValueError("找不到已核准的上一版本")
+
+    def restore(self):
+        """Only pinned versions from this user's approval store may run on startup."""
+        from sevolo import plugin_store as store
+
+        records = store.records(self.agent.cwd)
+        pending = {}
+        catalog = None
+        for name, (_, state) in records.items():
+            if not state["enabled"]:
+                if name in self.builtins and name not in self.required:
+                    self.disable(name)
+                continue
+            if name in self.builtins:
+                continue
+            if catalog is None:
+                catalog = self.discover()
+            choice = next(
+                (pkg for pkg in catalog.get(name, ()) if store.matches(pkg, state.get("current"))), None
+            )
+            if choice:
+                pending[name] = choice
+            else:
+                ui.error(f"插件 {name} 缺失或指纹变化，已跳过，请重新审查")
+        while pending:
+            ready = [pkg for pkg in pending.values() if set(pkg.requires) <= self.plugins.keys()]
+            if not ready:
+                ui.error("依赖未满足，已跳过插件 " + ", ".join(pending))
+                break
+            for pkg in ready:
+                pending.pop(pkg.name)
+                try:
+                    self._activate(pkg, False)
+                except (Exception, SystemExit) as exc:
+                    ui.error(f"恢复插件 {pkg.name} 失败，已跳过 {type(exc).__name__}")
 
     def reload(self):
         # Changed entries require explicit approval. The previous generation stays active.
         found = self.discover()
         for name, previous in list(self.sources.items()):
             matches = found.get(name, [])
-            if matches != [previous]:
+            if previous not in matches:
                 ui.error(f"{name} 已变化，保留原版。请用 /packages 复核后重新启用")
                 continue
-            if not any(name in other.requires for other in self.plugins.values()):
+            if not self._in_use(name) and not any(
+                name in other.requires for other in self.plugins.values()
+            ):
                 self.mount(name, previous.setup, previous.requires)
         self.agent.load_extensions()
 

@@ -175,7 +175,7 @@ def make_child(agent, label, extra_system, max_steps, sub):
     config = dict(agent.config)
     if sub.model:
         config["model"] = sub.model
-    child = Agent(config, agent.cwd)
+    child = Agent(config, agent.cwd, parent=agent)
     if hasattr(agent, "kernel") and "compact" not in agent.kernel.plugins:
         child.kernel.disable("compact")
     child.write_paths = sub.paths
@@ -284,6 +284,7 @@ def run_verifier(child, sub, workers, brief):
 def setup(ctx):
     from .commands import COMMANDS
     from .tools import dispatch
+    from .panel import rows
 
     agent = ctx.agent
 
@@ -301,6 +302,8 @@ def setup(ctx):
         if needs_checkpoint(agent, messages):
             return system + "\n\n" + CHECKPOINT
 
+    ctx.ui.badge(lambda: "+ Swarm" if active() else "")
+    ctx.ui.panel(lambda: "\n".join(rows(agent)))
     ctx.on("mode_prompt", mode)
     ctx.on("request_prompt", checkpoint)
     for spec in [*coordination.TOOLS, STATUS_TOOL, SWARM_TOOL, SEND_TOOL, KILL_TOOL]:

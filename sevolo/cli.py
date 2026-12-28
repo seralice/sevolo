@@ -7,6 +7,7 @@ from sevolo import session as session_store
 from sevolo import snapshot, ui
 from sevolo.agent import MAX_STEPS, Agent
 from sevolo.commands import run_command
+from sevolo.providers import PROVIDERS
 from sevolo.config import ConfigError, HOME_DIR, load_config
 
 GUARD = None  # main() 里建：任务前拍快照，任务后自检，改坏了自动回滚
@@ -51,12 +52,12 @@ def main():
         config = load_config()
     except ConfigError as exc:
         sys.exit(str(exc))
-    if not config["api_key"] and not args and sys.stdin.isatty() and sys.stderr.isatty():
+    if config["api"] in PROVIDERS and not config["api_key"] and not args and sys.stdin.isatty() and sys.stderr.isatty():
         from sevolo.setup import wizard
         config = wizard()
         if config is None:
             return
-    if not config["api_key"]:
+    if config["api"] in PROVIDERS and not config["api_key"]:
         sys.exit("没有配置 API key：运行 sevolo init，或设置环境变量 SEVOLO_API_KEY")
     for d in ["tools", "extensions"]:
         (HOME_DIR / d).mkdir(parents=True, exist_ok=True)
@@ -64,7 +65,12 @@ def main():
     global GUARD
     GUARD = snapshot.Guard(ui)
 
-    agent = Agent(config, Path.cwd())
+    try:
+        agent = Agent(config, Path.cwd(), restore_plugins=True)
+    except ValueError as exc:
+        sys.exit(str(exc))
+    if swarm_enabled:
+        agent.kernel.enable("swarm")
     agent.swarm_mode = swarm_enabled
     # 每个进程开一个新会话：/clear 和下次启动都换 id，旧会话不会被覆盖
     agent.session = session_store.create(Path.cwd(), config["api"], config["model"])
@@ -92,12 +98,11 @@ def run_session(agent, config, args):
         return
 
     if sys.stdin.isatty():
-        ui.clear()
-        # 交互模式：有人盯着，步数不限；swarm 默认后台派发；主 Agent 的回答流式输出
         agent.interactive = True
-        agent.stream_sink = ui.Stream()
-        from sevolo.repl import Repl
-        Repl(agent, run_one).run()
+        try:
+            agent.kernel.run_ui(config.get("ui", "terminal"), run_one)
+        except ValueError as exc:
+            sys.exit(str(exc))
     else:
         ui.banner(agent)
         read_piped(agent)

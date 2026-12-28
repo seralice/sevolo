@@ -32,10 +32,14 @@ def main():
         print(f"sevolo {__version__}")
         return
     if args in (["--help"], ["-h"]):
-        print("用法：sevolo [--swarm] [任务] | init | doctor | --version | --self-check [--live] | --verify-self")
+        print("用法：sevolo [--swarm] [任务] | init | doctor | plugin --help | --version | --self-check [--live] | --verify-self")
         print("恢复：sevolo --rollback [快照 ID] | --no-recover")
         print("交互模式输入 /help 查看命令。--live 会调用真实模型，可能计费。")
         return
+
+    if args[:1] == ["plugin"]:
+        from sevolo import plugin_cli
+        raise SystemExit(plugin_cli.main(args[1:]))
 
     if args[:1] in (["init"], ["doctor"]):
         if len(args) != 1:

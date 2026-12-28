@@ -1,6 +1,6 @@
 """配置与目录。
 
-配置优先级：环境变量 SEVOLO_API / SEVOLO_MODEL / SEVOLO_BASE_URL / SEVOLO_API_KEY / SEVOLO_EFFORT
+配置优先级：环境变量 SEVOLO_API / SEVOLO_MODEL / SEVOLO_BASE_URL / SEVOLO_API_KEY / SEVOLO_EFFORT / SEVOLO_UI
          > ~/.sevolo/config.json > 默认值。
 claude_auto_memory 与 codex_auto_memory 各自仅在显式布尔值 true 时开启。
 只能写在 config.json 里的：mcp_servers；anthropic_input_includes_cache（网关返回的 Anthropic input_tokens
@@ -40,6 +40,8 @@ def resolve_config(saved):
     for key in DEFAULTS:
         if os.getenv(f"SEVOLO_{key.upper()}"):
             config[key] = os.getenv(f"SEVOLO_{key.upper()}")
+    if os.getenv("SEVOLO_UI"):
+        config["ui"] = os.environ["SEVOLO_UI"]
     return config
 
 

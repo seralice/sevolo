@@ -9,10 +9,16 @@ import sys
 import tempfile
 import warnings
 from urllib.parse import urlsplit
+from pathlib import Path
 
 from sevolo import config
 
 APIS = ("chat", "responses", "anthropic")
+
+
+def protocols():
+    from sevolo.plugin_store import provider_names
+    return (*APIS, *sorted(set(provider_names(Path.cwd())) - set(APIS)))
 
 
 def _text(value):
@@ -78,20 +84,23 @@ def wizard():
         saved = config.read_config()
         old = config.resolve_config(saved)
         updated = dict(saved)
+        choices = protocols()
         print("Sevolo 配置向导（离线，Ctrl+C 取消）")
         print("协议：chat (OpenAI 兼容) / responses (OpenAI Responses) / anthropic")
+        if choices[len(APIS):]:
+            print("已启用插件协议 " + " / ".join(choices[len(APIS):]))
         if _env("api"):
             api = old["api"]
             print("协议由 SEVOLO_API 指定，不写入配置文件。")
-            if api not in APIS:
-                raise config.ConfigError("SEVOLO_API 必须是 chat、responses 或 anthropic")
+            if api not in choices:
+                raise config.ConfigError("SEVOLO_API 必须是内置或已启用的插件协议")
         else:
-            default = old["api"] if old["api"] in APIS else "chat"
+            default = old["api"] if old["api"] in choices else "chat"
             while True:
                 api = _ask(f"协议 [{default}]：") or default
-                if api in APIS:
+                if api in choices:
                     break
-                print("请选择 chat、responses 或 anthropic。")
+                print("请选择列出的协议。")
             updated["api"] = api
 
         if _env("model"):
@@ -145,7 +154,7 @@ def wizard():
         if key and not effective["api_key"]:
             effective["api_key"] = key  # 只在本次交互启动内使用，不修改环境变量。
             print("密钥仅供本次进程使用；下次请设置 SEVOLO_API_KEY 或重新运行 sevolo init。")
-        elif not _text(effective["api_key"]):
+        elif api in APIS and not _text(effective["api_key"]):
             print("尚未配置密钥，请设置 SEVOLO_API_KEY 或重新运行 sevolo init。")
         return effective
     except (EOFError, KeyboardInterrupt):
@@ -185,12 +194,19 @@ def doctor():
     except config.ConfigError as exc:
         check(str(exc), False)
     else:
-        check("协议有效（chat / responses / anthropic）", effective["api"] in APIS)
+        choices = protocols()
+        check("协议有效（" + " / ".join(choices) + "）", effective["api"] in choices)
+        from sevolo.plugin_store import registrations
+        frontends = ("terminal", *registrations(Path.cwd(), "frontends"))
+        check("界面有效（" + " / ".join(frontends) + "）", effective.get("ui", "terminal") in frontends)
         check("模型已配置", _text(effective["model"]))
         check("接口地址格式有效（或使用 SDK 默认值）", _url_ok(effective["base_url"]))
         key_ok = _text(effective["api_key"])
         source = "环境变量" if _env("api_key") else "配置文件"
-        check("API key 已配置（" + source + "，已隐藏）" if key_ok
-              else "缺少 API key，请运行 sevolo init 或设置 SEVOLO_API_KEY", key_ok)
+        if effective["api"] in APIS:
+            check("API key 已配置（" + source + "，已隐藏）" if key_ok
+                  else "缺少 API key，请运行 sevolo init 或设置 SEVOLO_API_KEY", key_ok)
+        else:
+            print("插件自行验证凭证，离线检查不执行插件。")
     print("离线检查通过；尚未验证模型连接。" if ok else "存在配置或环境问题，请按提示修复。")
     return 0 if ok else 1

@@ -209,7 +209,7 @@ class Repl:
         # 补全菜单排在输入框上方（而不是浮在光标下面），不会挡住状态行
         menu = ConditionalContainer(CompletionsMenu(max_height=8), filter=Condition(lambda: self.buffer.complete_state is not None))
         panel = ConditionalContainer(Window(FormattedTextControl(self.panel_text), height=Dimension(min=1, max=4)),
-                                     filter=Condition(self.has_agents))
+                                     filter=Condition(lambda: bool(self.agent.kernel.render("panel"))))
         status = Window(FormattedTextControl(self.status_text), height=1, wrap_lines=False)
         home = ConditionalContainer(
             Window(FormattedTextControl(self.home_text), dont_extend_height=True, wrap_lines=False),
@@ -393,20 +393,12 @@ class Repl:
         return bool(self.agent.subagents and self.agent.subagents.active())
 
     def panel_text(self):
-        """输入框上方常驻的小面板：运行中的子 Agent 一行一个，显示步数、耗时和正在执行的命令。"""
+        width = max(1, self.app.output.get_size().columns - 3)
         rows = []
-        active = self.agent.subagents.active()
-        for s in active[:3]:
-            frame = SPINNER[int(time.monotonic() * 10) % len(SPINNER)]
-            rows.append(("class:panel", f"  {frame} "))
-            rows.append(("class:panel.name", f"{s.name} "))
-            rows.append(("class:panel", f"{s.step_text()} · {s.elapsed():.0f}s"))
-            if s.last_action:
-                rows.append(("class:panel", f" · {s.last_action[:52]}"))
-            rows.append(("class:panel", chr(10)))
-        extra = len(active) - 3
-        if extra > 0:
-            rows.append(("class:panel", f"  … 还有 {extra} 个（/agents 查看）" + chr(10)))
+        for line in self.agent.kernel.render("panel")[:4]:
+            text = Text(line)
+            text.truncate(width, overflow="ellipsis")
+            rows.append(("class:panel", "  " + text.plain + "\n"))
         return rows
 
     def placeholder_text(self):
@@ -428,8 +420,8 @@ class Repl:
         if self.pending_ask:
             mode = "Confirm"
         rows = [("class:meta.mode", "   " + mode)]
-        if a.swarm_mode:
-            rows.append(("class:meta.mode", " + Swarm"))
+        for badge in a.kernel.render("badge"):
+            rows.append(("class:meta.mode", " " + badge))
         if self.focus is not None:
             rows.append(("class:focus.bar", f" ↳ {self.focus.name}"))
         rows.append(("class:box", f"   {a.config['model']}"))
@@ -469,6 +461,10 @@ class Repl:
     def status_text(self):
         width = self.app.output.get_size().columns
         left = self.status_left()
+        if not self.pending_ask:
+            for label in self.agent.kernel.render("status"):
+                if fragment_list_width(left) + Text(label).cell_len + 10 <= width:
+                    left.append(("class:panel.name", "  " + label))
         budget = width - fragment_list_width(left) - 3
         if budget < 6:
             return left

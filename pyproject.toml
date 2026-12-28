@@ -27,6 +27,7 @@ sevolo = "sevolo.boot:main"
 
 [tool.setuptools]
 packages = ["sevolo", "sevolo.extensions", "sevolo.knowledge", "sevolo.packages",
+            "sevolo.packages.providers", "sevolo.packages.terminal",
             "sevolo.packages.workspace", "sevolo.packages.memory", "sevolo.packages.compact", "sevolo.packages.swarm"]
 
 [tool.setuptools.package-data]

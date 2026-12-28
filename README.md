@@ -35,14 +35,14 @@ agent.py                模型循环、消息配对、任务取消、权限检�
       ├── kernel.py     每个 Agent 独立的工具、命令、事件注册与插件生命周期
       ├── scopes.py     worker 文件范围、写入冲突和读取证据
       │
-      ├── providers.py  内部消息格式 ↔ OpenAI Chat / OpenAI Responses / Anthropic Messages
+      ├── plugin_store.py   GitHub 下载、版本校验与持久启用记录
       ├── bash.py       命令执行工具：Git Bash / bash，可中断，超时后结束整个进程树
       ├── mcp.py        零依赖的 MCP 客户端（JSON-RPC 2.0 over Stdio）
       ├── prompt.py     系统提示词：环境、已有工具、技能清单、开发手册索引、经验与根目录项目说明
       ├── skills.py     读取 ~/.sevolo/skills 和 .sevolo/skills 下的 SKILL.md（只解析 frontmatter）
       ├── extensions/   内核调用的危险命令确认和输出截断，兼容旧 compact 导入
       ├── plan.py       计划模式的命令白名单检查
-      ├── packages/     官方包 workspace、memory、compact、swarm
+      ├── packages/     官方包 providers、terminal、workspace、memory、compact、swarm
       ├── subagents.py  后台子 Agent 注册表：状态、轨迹、追加指示、强制终止、汇报回收
       ├── snapshot.py   自举自救：任务前后快照 + 子进程自检 + 自动回滚
       ├── session.py    会话落盘：每个会话一个 id，/resume 找回
@@ -62,12 +62,14 @@ Anthropic 协议会手动设置 `cache_control` 断点：静态的系统提示�
 
 | 内置包 | 提供的能力 |
 |---|---|
+| `providers` | OpenAI Chat、Responses 和 Anthropic Messages 协议，基础包 |
+| `terminal` | 默认交互终端，基础包 |
 | `workspace` | Bash 和文件工具，基础包 |
 | `memory` | 工作区说明、经验召回、用户确认保存和 `/memory`，基础包 |
 | `compact` | 上下文压缩与可选的请求历史缩短 |
 | `swarm` | 并行调度、角色提示、派发工具和 `/agents` 等命令 |
 
-默认挂载四个包。Swarm 仍要用 `/swarm on` 或 `--swarm` 开启派发。`/swarm off` 保留管理命令，`/disable swarm` 会一起移除该包的工具、提示和命令。`/enable swarm` 恢复包后可重新开启派发。有子任务运行时请先等待结束。基础包始终启用。
+默认挂载六个包。Swarm 仍要用 `/swarm on` 或 `--swarm` 开启派发。`/swarm off` 保留管理命令，`/disable swarm` 会一起移除该包的工具、提示和命令。`/enable swarm` 恢复包后可重新开启派发。有子任务运行时请先等待结束。基础包始终启用。
 
 #### 创建一个本地包
 
@@ -93,8 +95,40 @@ def setup(ctx):
 
 1. 输入 `/packages` 查看来源和指纹。发现包时只读取清单与入口，不执行它们。
 2. 审查代码后，照抄列表里的 `/enable hello@指纹`，再试 `/hello Sevolo`。依赖包须先启用。重名或与内置工具、命令、MCP 工具冲突时会拒绝注册。
-3. `/reload` 刷新旧扩展并重载已授权、内容未变且没有其他包依赖的本地包。更改入口或清单后，先查看新指纹再启用。注册失败时保留原来的注册项。
-4. `/disable hello` 卸载该包。依赖它的包应先停用。注册的清理函数按逆序执行。包的启停仅在本次进程有效，外部包不会自动传给子 Agent。Plan 模式不提供本地包的模型工具。
+3. `/reload` 刷新旧扩展，重载已授权且内容未变的包。它会跳过其他包依赖的包和正在使用的协议或界面。更改入口或清单后，请复核新指纹再启用。注册失败时保留原有注册项。
+4. `/disable hello` 停用该包。依赖它的包应先停用。注册的清理函数按逆序执行。Plan 模式不提供外部包的模型工具。
+
+**启停默认持久化。** CLI 在 `~/.sevolo/activations/` 记录选择，启动时核对路径和内容摘要。项目包只在授权的工作目录生效，全局包、GitHub 下载的包和可选内置包的启停对所有项目生效。只想在本次交互试用时，输入 `/enable hello@指纹 --session` 或 `/disable hello --session`。
+
+#### 从 GitHub 安装与切换版本
+
+插件管理命令无需模型密钥。以仓库中的[离线示例](examples/plugins/offline-demo)为例，先下载，再按输出中的路径审查两个文件。
+
+```bash
+sevolo plugin install github:seralice/sevolo/examples/plugins/offline-demo@refactor/plugin-kernel
+sevolo plugin versions offline-demo
+```
+
+确认可信后，运行输出中带有实际指纹的 `sevolo plugin enable offline-demo@指纹`。下面两条命令分别验证自定义协议和交互界面。示例只返回固定文本，无需联网调用模型。
+
+```bash
+SEVOLO_API=offline sevolo "hello"
+SEVOLO_API=offline SEVOLO_UI=preview sevolo
+```
+
+| 操作 | 命令 |
+|---|---|
+| 查看来源、版本、提交与指纹 | `sevolo plugin list` 或 `/packages` |
+| 并排下载，不自动切换 | `sevolo plugin update 包名 [分支、标签或提交]`，省略版本取仓库默认分支的最新提交 |
+| 选择已审查版本 | `sevolo plugin enable 包名@指纹` |
+| 切回上次核准且文件仍在的版本 | `sevolo plugin rollback 包名` 或 `/plugin-rollback 包名`。单独的 `/rollback` 用于源码快照 |
+| 停用和移除 | `sevolo plugin disable 包名`，然后 `sevolo plugin remove 包名@指纹`。保留用于回滚的版本 |
+
+支持公开 GitHub 仓库的根目录或子目录。安装器将分支或标签解析到一个提交，只下载 `sevolo.json` 和 `plugin.py`，每个文件最多 1 MiB。清单可声明 `"version": "1.0.0"`。安装器不执行入口，也不安装依赖。
+
+#### Provider 和界面
+
+包可用 `ctx.provider` 注册协议，用 `ctx.ui.frontend` 提供交互界面，或通过 `badge`、`status`、`panel` 给终端添加文字。启用后，用 `/api` 或 `SEVOLO_API` 选择协议，用 `SEVOLO_UI` 选择交互界面。也可在 `~/.sevolo/config.json` 设置 `api` 和 `ui`。新界面只接管交互入口，单次任务和管道输入继续使用原流程。子 Agent 为选中的协议创建独立实例，不继承外部包的界面、命令和工具。开发接口见 `/guide plugins`。
 
 **只运行可信代码。** Python 插件与 CLI 共用进程及用户权限。指纹仅覆盖清单和入口，不能验证作者、导入的其他模块或外部资源。注册回滚只撤销框架管理的注册和显式清理操作，无法撤销任意文件写入。旧式 `extensions/*.py` 仍会自动执行，请先审查项目。更多接口见 `/guide tool-development`。
 
@@ -356,6 +390,7 @@ Sevolo 将长期经验和对话历史分开。全局经验放在 `~/.sevolo/memo
 | `/guide architecture` | 源码地图与模块边界 |
 | `/guide self-development` | 确认修改目标、保留已有改动、建立验证基线 |
 | `/guide tool-development` | 选择工具、技能或扩展，判断项目和全局作用域 |
+| `/guide plugins` | 注册模型协议和界面，管理插件版本与持久授权 |
 | `/guide verification` | 验证分级、失败处理和独立恢复 |
 
 修改受信任的源码仓库时，先用当前解释器在目标根目录运行 `python -m sevolo --self-check`，再复现问题、修改并执行针对性测试。完成后运行 `python -m sevolo --verify-self`。它将包、测试及必要的项目文件复制到临时目录，执行离线自检和 unittest 回归。需要源码仓库且会以当前用户权限执行测试。单独执行验证命令不会覆盖源文件或更新已验证快照。模型按提示选择手册和测试，运行时不会强制每轮跑全套测试。手动回归失败本身不会触发自动回滚。
