@@ -30,16 +30,19 @@ boot.py                 启动器：import 之前先自检，起不来就用上�
       │
 cli.py / repl.py        命令行入口；常驻底部输入框，Agent 在后台线程运行，可随时按 Esc 中断
       │
-agent.py                agent loop + 事件总线 + 扩展加载 + 工具分发（bash / MCP / swarm）
+agent.py                模型循环、消息配对、任务取消、权限检查
+      │
+      ├── kernel.py     每个 Agent 独立的工具、命令、事件注册与插件生命周期
+      ├── scopes.py     worker 文件范围、写入冲突和读取证据
       │
       ├── providers.py  内部消息格式 ↔ OpenAI Chat / OpenAI Responses / Anthropic Messages
       ├── bash.py       命令执行工具：Git Bash / bash，可中断，超时后结束整个进程树
       ├── mcp.py        零依赖的 MCP 客户端（JSON-RPC 2.0 over Stdio）
       ├── prompt.py     系统提示词：环境、已有工具、技能清单、开发手册索引、经验与根目录项目说明
       ├── skills.py     读取 ~/.sevolo/skills 和 .sevolo/skills 下的 SKILL.md（只解析 frontmatter）
-      ├── extensions/   内置扩展：危险命令确认、长输出截断、上下文压缩
+      ├── extensions/   内核调用的危险命令确认和输出截断，兼容旧 compact 导入
       ├── plan.py       计划模式的命令白名单检查
-      ├── swarm.py      Swarm 模式：派发后台子 Agent + 管理工具
+      ├── packages/     官方包 workspace、memory、compact、swarm
       ├── subagents.py  后台子 Agent 注册表：状态、轨迹、追加指示、强制终止、汇报回收
       ├── snapshot.py   自举自救：任务前后快照 + 子进程自检 + 自动回滚
       ├── session.py    会话落盘：每个会话一个 id，/resume 找回
@@ -53,6 +56,48 @@ agent.py                agent loop + 事件总线 + 扩展加载 + 工具分发�
 
 Anthropic 协议会手动设置 `cache_control` 断点：静态的系统提示词放在前面，动态内容放在后面。实测一个 14 步的长任务（逐个读 9 个源文件），整体缓存命中率 88%，后半程单步 97%～99%。
 
+### 插件和包
+
+每个 Agent 持有独立的注册表。工具声明和调用共用同一份可见工具列表，斜杠命令、帮助与补全也共用同一份命令列表。内核先执行 Plan、文件范围和危险命令检查。任一权限钩子拒绝后立即停止，后面的钩子不能清除拒绝结果。
+
+| 内置包 | 提供的能力 |
+|---|---|
+| `workspace` | Bash 和文件工具，基础包 |
+| `memory` | 工作区说明、经验召回、用户确认保存和 `/memory`，基础包 |
+| `compact` | 上下文压缩与可选的请求历史缩短 |
+| `swarm` | 并行调度、角色提示、派发工具和 `/agents` 等命令 |
+
+默认挂载四个包。Swarm 仍要用 `/swarm on` 或 `--swarm` 开启派发。`/swarm off` 保留管理命令，`/disable swarm` 会一起移除该包的工具、提示和命令。`/enable swarm` 恢复包后可重新开启派发。有子任务运行时请先等待结束。基础包始终启用。
+
+#### 创建一个本地包
+
+在项目的 `.sevolo/packages/hello/` 或全局的 `~/.sevolo/packages/hello/` 下创建两个文件。清单 `sevolo.json` 中的名称要与目录一致。
+
+```json
+{"name": "hello", "api": 1, "requires": []}
+```
+
+入口 `plugin.py` 可以同时提供命令和模型工具。
+
+```python
+from sevolo import ui
+
+def setup(ctx):
+    ctx.command("hello", lambda agent, arg: ui.plain("你好 " + arg), "问好")
+    ctx.tool({
+        "name": "hello",
+        "description": "Return a greeting.",
+        "parameters": {"type": "object", "properties": {}}
+    }, lambda args: "你好")
+```
+
+1. 输入 `/packages` 查看来源和指纹。发现包时只读取清单与入口，不执行它们。
+2. 审查代码后，照抄列表里的 `/enable hello@指纹`，再试 `/hello Sevolo`。依赖包须先启用。重名或与内置工具、命令、MCP 工具冲突时会拒绝注册。
+3. `/reload` 刷新旧扩展并重载已授权、内容未变且没有其他包依赖的本地包。更改入口或清单后，先查看新指纹再启用。注册失败时保留原来的注册项。
+4. `/disable hello` 卸载该包。依赖它的包应先停用。注册的清理函数按逆序执行。包的启停仅在本次进程有效，外部包不会自动传给子 Agent。Plan 模式不提供本地包的模型工具。
+
+**只运行可信代码。** Python 插件与 CLI 共用进程及用户权限。指纹仅覆盖清单和入口，不能验证作者、导入的其他模块或外部资源。注册回滚只撤销框架管理的注册和显式清理操作，无法撤销任意文件写入。旧式 `extensions/*.py` 仍会自动执行，请先审查项目。更多接口见 `/guide tool-development`。
+
 ### 生命周期钩子
 
 | 事件 | 时机 | 返回值 |
@@ -64,7 +109,7 @@ Anthropic 协议会手动设置 `cache_control` 断点：静态的系统提示�
 | `tool_result(output, call)` | 执行工具后 | 新的工具输出 |
 | `agent_end(answer)` | 任务结束 | — |
 
-同一事件上的函数按加载顺序链式执行：返回值不是 `None` 就替换掉当前值，再传给下一个。每个任务开始时都会重新加载扩展，所以模型新写的扩展不用重启就能生效。扩展就是一个定义了 `register(agent)` 的 Python 文件：
+普通事件按加载顺序链式执行，返回值为 `None` 时保留当前值。`tool_call` 使用独立的参数副本，首个非空拒绝理由生效。兼容旧版 `register(agent)` 的单文件扩展在下一个任务开始时重新加载。以下是一个示例。
 
 ```python
 def register(agent):
@@ -74,7 +119,7 @@ def register(agent):
     agent.on("tool_call", block_curl)
 ```
 
-内置的三个扩展都是这样实现的：
+内置保护和压缩策略包括以下三项。
 
 - `permission_gate`：危险命令（`rm -rf`、`sudo`、`git push` 等）先请用户确认，拒绝则拦截
 - `output_limit`：工具输出超过 4000 字符时截断

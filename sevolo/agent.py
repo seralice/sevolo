@@ -9,7 +9,6 @@
     agent_end(answer)                     任务结束
 """
 import base64
-import importlib.util
 import itertools
 import mimetypes
 import re
@@ -18,12 +17,11 @@ from collections import defaultdict
 from contextlib import nullcontext
 from pathlib import Path
 
-from sevolo import coordination, file_tools, plan, swarm, ui
+from sevolo import file_tools, plan, scopes, ui
 from sevolo.subagents import Manager
-from sevolo.bash import BASH_TOOL, run_bash
+from sevolo.bash import run_bash
 from sevolo.extensions.output_limit import truncate
-from sevolo.extensions.compact import request_history
-from sevolo.config import BUILTIN_EXTENSIONS, search_dirs
+from sevolo.kernel import Kernel
 from sevolo.mcp import McpManager
 from sevolo.prompt import build_system_prompt
 from sevolo.providers import make_provider
@@ -134,6 +132,7 @@ class Agent:
         self.last_bash_ok = False
         self.pending_lesson = None
         self.tool_view = None
+        self.kernel = Kernel(self)
         self.take_steering = None  # 交互主循环提供，子 Agent 仍使用自己的 inbox
 
     def switch_model(self, api=None, model=None, effort=None):
@@ -208,34 +207,15 @@ class Agent:
         self.note("note", f"收到追加指示：{text[:80]}")
 
     def on(self, event, fn):
+        if not callable(fn):
+            raise ValueError("扩展钩子必须是可调用对象")
         self.handlers[event].append(fn)
 
     def emit(self, event, value=None, **ctx):
-        """按顺序调用挂在 event 上的函数；返回值不是 None 就替换 value 传给下一个（链式修改）。"""
-        for fn in self.handlers[event]:
-            result = fn(value, **ctx)
-            if result is not None:
-                value = result
-        return value
+        return self.kernel.emit(event, value, **ctx)
 
     def load_extensions(self):
-        """清空钩子后重新加载所有扩展，模型新写的扩展不用重启就能生效。"""
-        self.handlers.clear()
-        self.loaded_extensions = []  # [(级别, 路径)]，/extensions 查看
-        levels = ["内置", "全局", "项目"]
-        for level, d in zip(levels, [BUILTIN_EXTENSIONS, *search_dirs(self.cwd, "extensions")]):
-            for f in sorted(d.glob("*.py")):
-                spec = importlib.util.spec_from_file_location(f"sevolo_ext_{f.stem}", f)
-                if not spec or not spec.loader:
-                    continue
-                module = importlib.util.module_from_spec(spec)
-                try:
-                    spec.loader.exec_module(module)
-                    module.register(self)
-                    self.loaded_extensions.append((level, f))
-                except Exception as e:
-                    # 模型写坏的扩展不能拖垮整个 Agent，跳过并提示
-                    ui.error(f"[扩展 {f.name} 加载失败，已跳过] {e!r}")
+        self.kernel.load_legacy()
 
     def add_usage(self, usage):
         for k in usage:
@@ -246,18 +226,12 @@ class Agent:
         if self.cancel_event is not None and self.cancel_event.is_set():
             raise KeyboardInterrupt
 
+    def shell(self, command):
+        return run_bash(command, self.cwd)
+
     def tool_specs(self):
-        """发给模型的工具列表。swarm 模式开着、且不是子 Agent 时多一个 swarm 工具；关掉就消失。"""
-        if self.is_worker and self.plan_mode:
-            return [BASH_TOOL, *(t for t in file_tools.TOOLS if t["name"] == "read")]
-        if self.write_paths:
-            return [BASH_TOOL, *file_tools.TOOLS]
-        specs = [BASH_TOOL, *file_tools.TOOLS, *self.mcp.get_tool_specs()]
-        if self.swarm_mode and not self.is_worker:
-            specs += [*coordination.TOOLS, swarm.STATUS_TOOL]
-            if self.config.get("swarm_legacy_tools") is True:
-                specs += [swarm.SWARM_TOOL, swarm.SEND_TOOL, swarm.KILL_TOOL]
-        return specs
+        """工具声明和执行使用同一份按角色过滤的注册表。"""
+        return [tool.spec for tool in self.kernel.tools().values()]
 
     def build_system(self, task=None):
         """系统提示词 = 基础提示词 → before_agent_start 钩子 → 模式说明 → 子 Agent 的角色说明。
@@ -272,17 +246,16 @@ class Agent:
                                 "Follow the task constraints even if a command is available.")
             else:
                 sections.append(plan.PROMPT_SECTION)
-        if self.swarm_mode and not self.is_worker:
-            sections.append(swarm.coordinator_prompt(self.interactive))
+        sections = self.emit("mode_prompt", sections)
         if self.system_extra:
             sections.append(self.system_extra)
         return (chr(10) * 2).join([system, *sections]) if sections else system
 
     def call_model(self, system, allow_tools=True):
         tools = self.tool_specs()
-        messages = request_history(self.messages) if self.config.get("compress_tool_history") is True else self.messages
-        if allow_tools and swarm.needs_checkpoint(self, messages):
-            system += "\n\n" + swarm.CHECKPOINT
+        messages = self.emit("request_history", self.messages)
+        if allow_tools:
+            system = self.emit("request_prompt", system, messages=messages)
         # 子 Agent 并行跑时共用同一个终端，转圈和流式输出会互相打架，所以只有主 Agent 用
         sink = self.stream_sink if not self.is_worker else None
         with (nullcontext() if self.is_worker else ui.thinking()):
@@ -302,7 +275,7 @@ class Agent:
         """执行一个工具调用，返回要交给模型的工具结果文字。"""
         name, args = call["name"], call["args"]
         command = args.get("command", "")
-        block = coordination.guard(self, name, args)
+        block = scopes.guard(self, name, args)
         if block:
             return f"已被拦截:{block}"
         if self.is_worker and self.plan_mode and name not in ("read", "bash"):
@@ -317,63 +290,13 @@ class Agent:
         reason = self.emit("tool_call", None, call=call)
         if reason:
             return f"已被拦截:{reason}"
-        if self.is_worker and name == "read":
-            return coordination.capture(self, args)
-        if name in file_tools.NAMES:
-            return self.files.run(name, args)
-        if name == "bash":
-            if not command:
-                return "缺少command参数"
-            return run_bash(command, self.cwd)
-        if self.swarm_mode and not self.is_worker:
-            if self.config.get("swarm_legacy_tools") is True:
-                if name == "swarm":
-                    return swarm.run(self, args)
-                if name == "agent_send":
-                    name = "send_message"
-                if name == "agent_kill":
-                    target = str(args.get("name") or "").strip()
-                    reason = str(args.get("reason") or "主 Agent 终止")
-                    if target.lower() == "all":
-                        return f"已终止 {self.subagents.kill_all(reason)} 个后台子 Agent"
-                    sub = self.subagents.get(target)
-                    if not sub:
-                        return f"没有名叫 {target!r} 的子 Agent"
-                    return f"已终止 {target}" if sub.kill(reason) else f"{target} 已经结束"
-            if name == "spawn_agent":
-                return coordination.start(self, args)
-            if name == "wait_agent":
-                return coordination.wait(self, args)
-            if name == "read_evidence":
-                return coordination.evidence(self, args)
-            if name == "close_agent" and str(args.get("name", "")).strip().lower() == "all":
-                return "close_agent 必须指定单个任务名"
-            if name == "agent_status":
-                ref = str(args.get("name") or "").strip()
-                if ref:
-                    sub = self.subagents.get(ref)
-                    return sub.view() if sub else f"没有名叫 {ref} 的子 Agent"
-                return self.subagents.board()
-            if name == "send_message":
-                sub = self.subagents.get(str(args.get("name") or ""))
-                if sub is None:
-                    return f"没有名叫 {args.get('name')!r} 的子 Agent，用 agent_status 查看"
-                if not sub.send(str(args.get("message") or "")):
-                    return f"{sub.name} 已经结束（{sub.status}），收不到新指示；需要继续就重新派一个"
-                return f"已把指示追加给 {sub.name}，它会在下一步收到"
-            if name == "close_agent":
-                target = str(args.get("name") or "").strip()
-                sub = self.subagents.get(target)
-                if sub is None:
-                    return f"没有名叫 {target!r} 的子 Agent，用 agent_status 查看"
-                if sub.done.is_set():
-                    return f"{sub.name} 已经结束（{sub.status}）"
-                sub.stop_reason = "主 Agent 终止"
-                sub.kill_event.set()
-                return f"已通知 {sub.name} 停止，当前操作结束后回报"
-        if self.mcp.has_tool(name):
-            return self.mcp.call_tool(name, args)
-        return f"未知工具:{name}"
+        tool = self.kernel.tools().get(name)
+        if tool is None:
+            return f"未知工具:{name}"
+        result = tool.run(args)
+        if not isinstance(result, str):
+            raise TypeError(f"工具 {name} 必须返回文本")
+        return result
 
     def run_task(self, task=None):
         self.limited = False

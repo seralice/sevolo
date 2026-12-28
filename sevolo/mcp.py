@@ -11,7 +11,6 @@ import os
 import subprocess
 import threading
 import time
-from pathlib import Path
 
 from sevolo import __version__, ui
 from sevolo.file_tools import NAMES
@@ -147,8 +146,9 @@ class McpManager:
         self.clients = {}         # server_name -> McpClient
         self.tool_map = {}        # tool_name -> McpClient
 
-    def load_from_config(self, mcp_servers_dict):
+    def load_from_config(self, mcp_servers_dict, *, reserved_names=()):
         """读取形如 {"server_a": {"command": "...", "args": [...]}} 的配置并启动。"""
+        reserved = set(reserved_names) | NAMES | {"bash", "swarm", "agent_status", "agent_send", "agent_kill"}
         for name, cfg in mcp_servers_dict.items():
             if name in self.clients:
                 continue
@@ -164,8 +164,9 @@ class McpManager:
                 self.clients[name] = client
                 for t in client.tools:
                     # 如果工具名重复，加上 server 前缀防止冲突
-                    reserved = NAMES | {"bash", "swarm", "agent_status", "agent_send", "agent_kill"}
-                    t_name = t["name"] if t["name"] not in reserved and t["name"] not in self.tool_map else f"{name}__{t['name']}"
+                    t_name = t["name"]
+                    while t_name in self.tool_map or t_name in reserved:
+                        t_name = f"{name}__{t_name}"
                     self.tool_map[t_name] = (client, t)
             except Exception as e:
                 ui.error(f"[MCP Server {name} 启动失败，已跳过] {e}")

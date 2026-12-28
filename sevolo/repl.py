@@ -26,7 +26,7 @@ from prompt_toolkit.styles import Style
 from rich.text import Text
 
 from sevolo import clipboard, ui, session as session_store
-from sevolo.commands import COMMANDS, run_command
+from sevolo.commands import available, run_command
 from sevolo.config import HOME_DIR
 from sevolo.tool_view import ToolView
 from sevolo.transcript import Transcript
@@ -102,7 +102,8 @@ def joined(left, right, width):
 
 
 class CommandCompleter(Completer):
-    def __init__(self, cwd):
+    def __init__(self, cwd, agent=None):
+        self.agent = agent
         self.cwd = cwd
 
     def get_completions(self, document, complete_event):
@@ -120,7 +121,7 @@ class CommandCompleter(Completer):
                     if path.name.startswith(prefix):
                         yield Completion(path.name, start_position=-len(prefix), display_meta=f"{source} → {target}")
         elif text.startswith("/") and " " not in text:
-            for name, (_, desc) in COMMANDS.items():
+            for name, (_, desc) in available(self.agent).items():
                 if name.startswith(text) or (not text.isascii() and text[1:] in desc):
                     yield Completion(name, start_position=-len(text), display_meta=desc)
 
@@ -153,7 +154,7 @@ class Repl:
         # 历史文件写不进去时 append_to_history 会抛异常，输入框就不会清空；不依赖入口是否建过目录
         HOME_DIR.mkdir(parents=True, exist_ok=True)
         self.buffer = Buffer(multiline=True, history=EditorHistory(str(HOME_DIR / "history"), self.editor),
-                             completer=CommandCompleter(agent.cwd), complete_while_typing=True,
+                             completer=CommandCompleter(agent.cwd, agent), complete_while_typing=True,
                              auto_suggest=AutoSuggestFromHistory(), accept_handler=self.on_accept)
         self.transcript = Transcript(self.stream)
         self.buffer.on_text_changed += self.follow_input

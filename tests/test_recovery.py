@@ -43,6 +43,14 @@ class RecoveryTests(unittest.TestCase):
         self.launch()
         self.assertEqual(bash.read_bytes(), original)
 
+    def test_broken_bundled_plugin_recovers_on_restart(self):
+        self.launch()
+        plugin = self.pkg / "packages/swarm/__init__.py"
+        original = plugin.read_bytes()
+        plugin.write_bytes(original + b"\ndef setup(ctx): raise RuntimeError('broken plugin')\n")
+        self.launch()
+        self.assertEqual(plugin.read_bytes(), original)
+
     def test_task_rollback(self):
         code = """
 from sevolo import snapshot, ui

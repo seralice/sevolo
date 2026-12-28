@@ -12,9 +12,23 @@ Create the directory if needed. Do not overwrite an existing file. Use a Bash sh
 
 Use skills/NAME/SKILL.md under the selected configuration directory. Include name and description in YAML front matter between lines containing three hyphens. Keep examples generic. Check discovery on the next task.
 
-## Extensions
+## Local packages
 
-Use a Python module defining register(agent) and agent.on(event, callback). Prefer a project extension for local policy. Only change global behavior when the user intends it. Check /extensions after reload. Inspect Agent.emit before editing hooks.
+Use a package for a model tool, slash command or related hooks. Create .sevolo/packages/hello/sevolo.json with {"name":"hello","api":1,"requires":[]} and plugin.py in the same directory. Use ~/.sevolo/packages only when asked for global scope. Dependencies are names of already enabled packages. Keep the entry self-contained. No dependency installer runs.
+
+    def setup(ctx):
+        ctx.tool({"name": "hello", "description": "Greet.",
+                  "parameters": {"type": "object", "properties": {}}},
+                 lambda args: "hello")
+        ctx.command("hello", lambda agent, arg: print("hello", arg), "问好")
+
+Register only during setup. ctx.on(event, fn) uses the events below. ctx.prompt(fn) wraps before_agent_start. ctx.on_cleanup(fn) unwinds resources in reverse order on failure, replacement, disable or exit. Tool functions take an argument dict and return text. Use ctx.agent for this agent only. Do not patch global registries.
+
+Test in a disposable directory with a mocked provider. Show the user the files and /packages output. Only the user should enable reviewed code with /enable name@fingerprint. Never enable a package on their behalf. An edit requires fresh review. /disable name removes contributions. New packages run as trusted Python and can access credentials. Only the manifest and entry are fingerprinted. External side effects need explicit cleanup.
+
+## Legacy extensions
+
+Use a Python module defining register(agent) and agent.on(event, callback). Prefer a project extension for local policy. Only change global behavior when the user intends it. Check /extensions after reload. Inspect Kernel.emit before editing hooks. Legacy modules auto-execute on task refresh. Prefer reviewed local packages for new functionality.
 
 - before_agent_start(system) can return a revised prompt.
 - turn_start(step) runs before a model request.
@@ -22,4 +36,4 @@ Use a Python module defining register(agent) and agent.on(event, callback). Pref
 - tool_result(output, call) can return replacement output.
 - agent_end(answer) observes completion.
 
-A hook returning None preserves the current value. Preserve permission checks and test both allowed and refused cases. Do not install an extension to grant yourself permissions.
+A hook returning None preserves the current value. Policy hooks see copies and stop at the first refusal. Preserve permission checks and test both allowed and refused cases. Do not install an extension to grant yourself permissions.

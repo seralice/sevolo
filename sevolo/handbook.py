@@ -5,7 +5,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent / "knowledge"
 GUIDES = {
     "architecture": "Locate the responsible module and its boundaries.",
-    "tool-development": "Create or move scripts, hooks and skills.",
+    "tool-development": "Create local plugins, scripts, hooks and skills.",
     "self-development": "Before editing Sevolo, identify the checkout and protect existing work.",
     "verification": "Baseline, regression tests, self-check, rollback and restart.",
 }

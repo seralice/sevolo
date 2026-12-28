@@ -83,7 +83,7 @@ Use the available tools and respect mode restrictions. For source changes:
 3. Prefer edit for replacements, even across many sites. Batch independent edits per file in edits=[{{"old_string":"...", "new_string":"..."}}]. All matches are checked before writing. Include unique context without line numbers. If coverage is missing or a file changed, read the relevant lines again and retry.
 4. Use write for new files or full rewrites after reading every line. Reserve shell scripts for computed transformations or unsupported files.
 For reusable work, read tool-development before creating scripts, skills or hooks. Portable scripts default to {tools_global}. Project-bound or uncertain scripts belong in {tools_project}. Ask before promoting existing tools.
-Use skills for repeatable procedures and extensions for runtime behavior. Project extensions live in {ext_project}. Global extensions in {ext_global} affect every project.
+Use skills for repeatable procedures. For new model tools, commands and hooks, read tool-development and create a local package for user review. Never enable it yourself. Legacy project extensions auto-run in {ext_project}. Global extensions in {ext_global} affect every project.
 Existing scripts (invoke with bash and the quoted path):
 {list_tools(cwd)}""",
         """# Self-development
@@ -95,7 +95,8 @@ Add regression coverage. Use the runtime interpreter from the target checkout fo
     skills = format_skills(cwd)
     if skills:
         sections.append(skills)
-    if getattr(agent, "interactive", False) and not agent.plan_mode and not agent.is_worker:
-        sections.append(memory.PROPOSE)
-    sections.append(memory.context(cwd, getattr(agent, "config", {}), task))
+    if hasattr(agent, "kernel"):
+        sections = agent.emit("context", sections, task=task)
+    else:
+        sections.extend(memory.prompt_sections(agent, cwd, task))
     return "\n\n".join(sections)

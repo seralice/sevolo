@@ -4,7 +4,7 @@ import time
 from pathlib import Path
 
 from sevolo import session as session_store
-from sevolo import memory, snapshot, ui
+from sevolo import snapshot, ui
 from sevolo.agent import MAX_STEPS, Agent
 from sevolo.commands import run_command
 from sevolo.config import ConfigError, HOME_DIR, load_config
@@ -36,10 +36,8 @@ def run_one(agent, task):
         if GUARD is not None:
             if not GUARD.task_finished():
                 ok = False
-    if ok and task is not None and agent.interactive and not agent.plan_mode and agent.last_bash_ok:
-        agent.pending_lesson = memory.proposal(answer)
-        if agent.pending_lesson:
-            ui.info("可用 /memory 查看待确认经验，/memory save project 保存到当前项目")
+    if ok and task is not None:
+        agent.emit("task_complete", answer)
     ui.status({key: agent.usage[key] - before[key] for key in before}, time.monotonic() - start, agent.config["model"])
     return ok
 
@@ -74,7 +72,16 @@ def main():
         session_store.prune()
     except Exception:
         pass
-    agent.mcp.load_from_config(config.get("mcp_servers", {}))
+    try:
+        run_session(agent, config, args)
+    finally:
+        agent.kernel.close()
+        agent.mcp.close()
+
+
+def run_session(agent, config, args):
+    reserved = {name for ctx in agent.kernel.plugins.values() for name in ctx.tools}
+    agent.mcp.load_from_config(config.get("mcp_servers", {}), reserved_names=reserved)
     agent.load_extensions()
     agent.emit("session_start")
 

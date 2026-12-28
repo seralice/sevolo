@@ -1,14 +1,20 @@
 """斜杠命令：以 / 开头的输入不发给模型，由这里处理。每个命令是一个函数 fn(agent, arg)，arg 是命令后面的文字。"""
 from sevolo import session as session_store
-from sevolo import codex_memory, handbook, memory, snapshot, toolbox, ui
-from sevolo.subagents import RUNNING, WAITING
+from sevolo import handbook, memory as memory, snapshot, toolbox, ui
+from sevolo.packages.memory.commands import cmd_memory  # compatibility
+from sevolo.packages.swarm.commands import COMMANDS as _swarm_commands
 from sevolo.providers import EFFORTS, PROVIDERS
 
 
-# ↓ 示范：每个命令是一个函数 (agent, arg)，arg 是命令后面的文字
+def __getattr__(name):
+    """兼容直接导入旧版命令函数的调用方。"""
+    if name.startswith("cmd_") and name[4:] in _swarm_commands:
+        return _swarm_commands[name[4:]][0]
+    raise AttributeError(name)
+
 
 def cmd_help(agent, arg):
-    for name, (_, desc) in COMMANDS.items():
+    for name, (_, desc) in available(agent).items():
         ui.plain(f"{name:<10}{desc}")
 
 
@@ -41,76 +47,6 @@ def cmd_tools(agent, arg):
 
 def cmd_system(agent, arg):
     ui.plain(agent.build_system())
-
-
-def cmd_memory(agent, arg):
-    """只由用户的斜杠命令保存或删除，模型只能提出候选。"""
-    try:
-        if not arg or arg == "list":
-            state = "开启" if memory.external(agent.config) else "关闭"
-            root = memory.project_root(agent.cwd)
-            defaults = memory.global_guidance()
-            selected = memory.guidance(root)
-            ui.info(f"全局说明 {defaults[0] if defaults else '无'}")
-            ui.info(f"项目说明 {selected[0] if selected else '无'} · Claude Code 自动记忆 {state}")
-            if memory.external(agent.config):
-                directory = memory.claude_directory(root, agent.config)
-                ui.info(f"记忆目录 {directory}" if directory else "未找到当前项目的 Claude Code 记忆目录")
-            if codex_memory.enabled(agent.config):
-                directory = codex_memory.directory(agent.config)
-                ui.info(f"Codex 自动记忆 开启 · {directory or '未找到可用记忆目录'}")
-            else:
-                ui.info("Codex 自动记忆 关闭")
-            ui.info("/memory stats 查看项目和全局经验数量")
-            ui.info("/memory compat claude|codex on|off")
-            for scope, topic in memory.topics(agent.cwd):
-                ui.plain(f"[{scope}] {topic}")
-            if agent.pending_lesson:
-                topic, text = agent.pending_lesson
-                ui.plain(f"待确认 [{topic}] {text}")
-                ui.info("/memory save project 或 /memory save global")
-            ui.info("/memory add project 主题 内容 · /memory show|forget 范围 主题")
-            return
-        if arg in ("compat codex on", "compat codex off"):
-            agent.config["codex_auto_memory"] = arg.endswith(" on")
-            ui.info("已开启 Codex 自动记忆，只读加载偏好与相关项目经验" if codex_memory.enabled(agent.config)
-                    else "已关闭 Codex 自动记忆，已有对话记录不变")
-            return
-        if arg in ("compat on", "compat off", "compat claude on", "compat claude off"):
-            agent.config["claude_auto_memory"] = arg.endswith(" on")
-            ui.info("已开启 Claude Code 自动记忆，只读加载当前项目的索引与相关主题" if memory.external(agent.config)
-                    else "已关闭 Claude Code 自动记忆，全局和项目说明及已有对话记录不变")
-            return
-        action, _, rest = arg.partition(" ")
-        scope, _, details = rest.strip().partition(" ")
-        topic, _, text = details.strip().partition(" ")
-        if action == "show" and topic and not text:
-            ui.plain(memory.read(memory.path_for(agent.cwd, scope, topic)))
-            return
-        if arg == "stats":
-            counts = {scope: 0 for scope in memory.SCOPES}
-            for item_scope, _ in memory.topics(agent.cwd):
-                counts[item_scope] = counts.get(item_scope, 0) + 1
-            ui.plain(f"项目 {counts['project']} · 全局 {counts['global']}")
-            return
-        if agent.plan_mode:
-            raise ValueError("Plan 模式下不能写入或删除经验")
-        if action == "forget" and topic and not text:
-            memory.forget(agent.cwd, scope, topic)
-            ui.info(f"已删除 [{scope}] {topic}")
-            return
-        if action == "save" and scope in memory.SCOPES and not details:
-            if not agent.pending_lesson:
-                raise ValueError("没有待确认的经验")
-            topic, text = agent.pending_lesson
-        elif action != "add" or not text:
-            raise ValueError("用 /memory 查看操作，主题中的空格请用连字符代替")
-        memory.save(agent.cwd, scope, topic, text)
-        if action == "save":
-            agent.pending_lesson = None
-        ui.info(f"已保存 [{scope}] {topic}，从下一轮任务开始匹配")
-    except (ValueError, OSError) as exc:
-        ui.error(str(exc))
 
 
 def cmd_guide(agent, arg):
@@ -274,95 +210,6 @@ def cmd_plan(agent, arg):
         ui.info("计划模式：已关闭（命令恢复正常执行）")
 
 
-def cmd_swarm(agent, arg):
-    want = _toggle(arg) if arg else (not agent.swarm_mode)
-    if want is None:
-        ui.error("用法：/swarm on | /swarm off（不带参数则切换）")
-        return
-    agent.swarm_mode = want
-    if want:
-        ui.info("Swarm 已开启，主 Agent 会评估并行调查和分工。/agents 查看，/send 纠偏，/kill 终止")
-    else:
-        ui.info("Swarm 模式：已关闭（派发工具已移除）")
-
-
-# 后台子 Agent：查看、进入、追加指示、终止
-
-def cmd_agents(agent, arg):
-    subs = agent.subagents.items if agent.subagents else []
-    if not subs:
-        ui.info("还没有派发过子 Agent（先 /swarm on，再让它把任务拆开）")
-        return
-    active = len(agent.subagents.active())
-    usage = sum(s.tokens() for s in subs)
-    ui.plain(f"本进程派发 {len(subs)} 个子 Agent，活跃 {active} 个，子任务共 {usage:,} Token")
-    for s in subs:
-        ui.plain(s.summary())
-    ui.plain("/agent <名字> 查看详情并进入它的对话窗口；/kill <名字|all> 终止")
-
-
-def cmd_agent(agent, arg):
-    name = arg.strip()
-    if not name:
-        ui.error("用法：/agent <名字>")
-        return
-    sub = agent.subagents.get(name) if agent.subagents else None
-    if sub is None:
-        ui.error(f"没有名叫 {name} 的子 Agent，/agents 查看")
-        return
-    ui.plain(sub.view())
-    repl = getattr(agent, "repl", None)
-    if repl is None:
-        ui.info("当前模式不支持进入子 Agent（只在交互模式下可以）")
-    elif sub.status in (WAITING, RUNNING):
-        repl.focus = sub
-        ui.info(f"已进入 {sub.name} 的对话窗口：直接输入文字会发给它（下一步生效），/back 返回主 Agent")
-    else:
-        ui.info(f"{sub.name} 已经结束（{sub.status}），不能追加指示")
-
-
-def cmd_back(agent, arg):
-    repl = getattr(agent, "repl", None)
-    if repl is None or repl.focus is None:
-        ui.info("当前没有进入任何子 Agent")
-        return
-    name = repl.focus.name
-    repl.focus = None
-    ui.info(f"已返回主 Agent（离开 {name}）")
-
-
-def cmd_send(agent, arg):
-    name, _, message = arg.partition(" ")
-    if not name or not message.strip():
-        ui.error("用法：/send <名字> <指示>")
-        return
-    sub = agent.subagents.get(name) if agent.subagents else None
-    if sub is None:
-        ui.error(f"没有名叫 {name} 的子 Agent，/agents 查看")
-    elif sub.send(message):
-        ui.info(f"已发给 {sub.name}（下一步生效）：{message.strip()}")
-    else:
-        ui.error(f"{sub.name} 已经结束（{sub.status}），收不到指示")
-
-
-def cmd_kill(agent, arg):
-    name = arg.strip()
-    if not name:
-        ui.error("用法：/kill <名字|all>")
-        return
-    if name.lower() == "all":
-        n = agent.subagents.kill_all("用户终止") if agent.subagents else 0
-        ui.info(f"已终止 {n} 个子 Agent")
-        return
-    sub = agent.subagents.get(name) if agent.subagents else None
-    if sub is None:
-        ui.error(f"没有名叫 {name} 的子 Agent，/agents 查看")
-    elif sub.kill("用户终止"):
-        ui.info(f"正在终止 {sub.name}…（它会在当前步骤结束时停下并回报）")
-    else:
-        ui.info(f"{sub.name} 已经结束（{sub.status}）")
-
-
 # 自举自救：快照、回滚
 
 def cmd_snapshot(agent, arg):
@@ -391,7 +238,53 @@ def cmd_rollback(agent, arg):
 
 
 # 命令名 → (处理函数, 说明)
+def available(agent):
+    kernel = getattr(agent, "kernel", None)
+    if kernel is not None:
+        return {**COMMANDS, **kernel.commands()}
+    # Older embedders pass a minimal agent to the command helpers.
+    return {**COMMANDS, "/memory": (cmd_memory, "管理经验"),
+            **{"/" + name: entry for name, entry in _swarm_commands.items()}}
+
+
+def cmd_packages(agent, arg):
+    kernel = agent.kernel
+    for name in kernel.builtins:
+        state = "已启用" if name in kernel.plugins else "已停用"
+        ui.plain(f"{name} · 内置 · {state}")
+    found = kernel.discover()
+    for name, active in kernel.sources.items():
+        if active not in found.get(name, ()):
+            ui.plain(f"{name}@{active.digest[:16]} · 仍在运行，磁盘版本已变化 · {active.path}")
+    for name, packages in found.items():
+        for pkg in packages:
+            state = "已启用" if kernel.sources.get(name) == pkg else "待核对"
+            ui.plain(f"{name}@{pkg.digest[:16]} · {state} · {pkg.path}")
+    ui.info("本地包能以当前用户权限执行 Python。请先审查源码，再输入 /enable 包名@指纹。仅本次会话生效。")
+
+
+def change_package(action):
+    def command(agent, arg):
+        try:
+            if action == "enable":
+                agent.kernel.enable(arg)
+                ui.info(f"已启用 {arg}")
+            elif action == "disable":
+                agent.kernel.disable(arg)
+                ui.info(f"已停用 {arg}")
+            else:
+                agent.kernel.reload()
+                ui.info("已刷新扩展和插件")
+        except (Exception, SystemExit) as exc:
+            ui.error(f"插件操作失败 {exc!r}")
+    return command
+
+
 COMMANDS = {
+    "/packages": (cmd_packages, "查看内置包和本地插件的来源及指纹"),
+    "/enable": (change_package("enable"), "启用内置包或已审查的本地包"),
+    "/disable": (change_package("disable"), "停用当前会话的包"),
+    "/reload": (change_package("reload"), "刷新扩展和已授权的本地包"),
     "/help": (cmd_help, "显示所有命令"),
     "/model": (cmd_model, "查看或切换模型，例：/model gpt-4o"),
     "/api": (cmd_api, "切换协议：chat / responses / anthropic"),
@@ -400,7 +293,6 @@ COMMANDS = {
     "/new": (cmd_new, "新开一个会话，旧会话保留可用 /resume 找回"),
     "/session": (cmd_session, "当前会话的 id、路径和消息数"),
     "/resume": (cmd_resume, "列出或恢复之前的会话：/resume <序号|id>"),
-    "/memory": (cmd_memory, "管理全局和项目经验 · 兼容 Claude Code 和 Codex 自动记忆"),
     "/guide": (cmd_guide, "查看开发手册目录或 /guide verification"),
     "/system": (cmd_system, "查看当前的系统提示词"),
     "/tools": (cmd_tools, "查看或迁移工具 · /tools global|project 文件名"),
@@ -408,12 +300,6 @@ COMMANDS = {
     "/extensions": (cmd_extensions, "列出已加载的扩展和它们来自哪一级"),
     "/think": (cmd_think, "查看上一次的完整思考内容（也可以按 Ctrl+O）"),
     "/plan": (cmd_plan, "计划模式开关：/plan on | /plan off，不带参数则切换"),
-    "/swarm": (cmd_swarm, "Swarm 模式开关：/swarm on | /swarm off，不带参数则切换"),
-    "/agents": (cmd_agents, "列出所有子 Agent 和进度"),
-    "/agent": (cmd_agent, "查看子 Agent 详情并进入它的对话窗口"),
-    "/back": (cmd_back, "离开子 Agent 对话窗口，返回主 Agent"),
-    "/send": (cmd_send, "给子 Agent 追加指示：/send 名字 指示"),
-    "/kill": (cmd_kill, "终止子 Agent：/kill 名字 | /kill all"),
     "/snapshot": (cmd_snapshot, "给 sevolo 源码拍一份快照"),
     "/rollback": (cmd_rollback, "列出快照，或 /rollback <id> 恢复"),
     "/exit": (cmd_exit, "退出"),
@@ -424,7 +310,8 @@ def run_command(agent, line):
     name, _, arg = line.partition(" ")
     if name == "/clear":  # 兼容旧命令，帮助和补全只展示 /new
         name = "/new"
-    if name not in COMMANDS:
+    commands = available(agent)
+    if name not in commands:
         ui.error(f"未知命令 {name}，输入 /help 查看")
         return
-    COMMANDS[name][0](agent, arg.strip())
+    commands[name][0](agent, arg.strip())
