@@ -1,4 +1,4 @@
-"""唯一的工具：bash。"""
+"""内置 Shell 工具：bash。"""
 import os
 import shutil
 import subprocess
@@ -10,7 +10,8 @@ TIMEOUT = 60  # 单条命令超时秒数
 
 BASH_TOOL = {
     "name": "bash",
-    "description": "在当前目录执行一条 bash 命令，返回退出码和输出",
+    "description": "Run Bash for search, builds, tests and git. Returns exit code and output. "
+                   "Use read for source context, edit for replacements and write for new files.",
     "parameters": {
         "type": "object",
         "properties": {"command": {"type": "string", "description": "要执行的 bash 命令"}},

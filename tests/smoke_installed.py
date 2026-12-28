@@ -76,6 +76,8 @@ def main():
         env.update(HOME=home, USERPROFILE=home, TERM="xterm", PYTHONUTF8="1")
         path = Path(home) / ".sevolo" / "config.json"
         run(env, "--help", contains="doctor")
+        run(env, "--help", contains="--swarm")
+        run(env, "--swarm", "test task", code=1, contains="没有配置 API key")
         run(env, "doctor", code=1, contains="缺少 API key")
         run(env, "init", code=1, contains="交互终端")
         run(env, "test task", code=1, contains="没有配置 API key")
@@ -87,6 +89,9 @@ def main():
                   ("接口地址", ENDPOINT + "\n"), ("API key（隐藏", SECRET + "\n"),
                   ("明文保存", "n\n")]
         terminal(env, [], basics + [("保存以上配置", "n\n")])
+        assert not path.exists()
+
+        terminal(env, ["--swarm"], basics + [("保存以上配置", "n\n")])
         assert not path.exists()
 
         # Complete first run with a session-only key, reach the REPL, then EOF.

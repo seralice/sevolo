@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 
 from sevolo import __version__, ui
+from sevolo.file_tools import NAMES
 
 
 class McpClient:
@@ -163,7 +164,8 @@ class McpManager:
                 self.clients[name] = client
                 for t in client.tools:
                     # 如果工具名重复，加上 server 前缀防止冲突
-                    t_name = t["name"] if t["name"] not in self.tool_map else f"{name}__{t['name']}"
+                    reserved = NAMES | {"bash", "swarm", "agent_status", "agent_send", "agent_kill"}
+                    t_name = t["name"] if t["name"] not in reserved and t["name"] not in self.tool_map else f"{name}__{t['name']}"
                     self.tool_map[t_name] = (client, t)
             except Exception as e:
                 ui.error(f"[MCP Server {name} 启动失败，已跳过] {e}")

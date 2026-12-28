@@ -18,9 +18,11 @@ from collections import defaultdict
 from contextlib import nullcontext
 from pathlib import Path
 
-from sevolo import plan, swarm, ui
+from sevolo import coordination, file_tools, plan, swarm, ui
 from sevolo.subagents import Manager
 from sevolo.bash import BASH_TOOL, run_bash
+from sevolo.extensions.output_limit import truncate
+from sevolo.extensions.compact import request_history
 from sevolo.config import BUILTIN_EXTENSIONS, search_dirs
 from sevolo.mcp import McpManager
 from sevolo.prompt import build_system_prompt
@@ -95,6 +97,7 @@ class Agent:
     def __init__(self, config, cwd):
         self.config = config  # api / model / base_url / api_key
         self.cwd = cwd
+        self.files = file_tools.Files(cwd)
         self.provider = make_provider(config)
         self.messages = []  # 内部格式的对话历史，见 providers.py
         self.handlers = defaultdict(list)
@@ -113,7 +116,12 @@ class Agent:
         # ---------- 后台子 Agent 与运行时观察 ----------
         self.subagents = Manager(self)  # 子 Agent 的这个字段会被置成 None（不能再套娃）
         self.inbox = []           # 追加指示 / 子 Agent 汇报，下一步开始时作为 user 消息插入
-        self.interactive = False  # 交互模式下 swarm 默认后台派发；无人值守前台等完
+        self.interactive = False
+        self.write_paths = frozenset()
+        self.evidence_lock = threading.Lock()
+        self.evidence = []
+        self.limited = False
+        self.shared_budget = None
         self.current_step = 0     # 当前第几步，侧栏和 /agents 显示用
         self.trace_sink = None    # 子 Agent 的界面回调：(kind, text) -> None
         self.step_sink = None     # 子 Agent 每进入一步的回调：(step) -> None
@@ -165,6 +173,7 @@ class Agent:
     def resume_session(self, session):
         """把一个会话装回来：对话历史、用量、上下文大小，以及当时用的协议和模型。"""
         self.messages = list(session.messages)
+        self.files.seen.clear()
         self.session = session
         meta = session.meta
         self.context_tokens = meta.get("context_tokens", 0) or 0
@@ -182,7 +191,7 @@ class Agent:
         if not self.subagents:
             return
         for report in self.subagents.collect_reports():
-            self.messages.append({"role": "user", "content": report})
+            self.messages.append({"role": "user", "source": "subagent", "content": report})
 
     def pending_reports(self):
         return bool(self.subagents and self.subagents.has_pending())
@@ -196,7 +205,7 @@ class Agent:
         pending = self.inbox[:]
         del self.inbox[:]
         text = chr(10).join(pending)
-        self.messages.append({"role": "user", "content": "（用户/主 Agent 的追加指示）" + chr(10) + text})
+        self.messages.append({"role": "user", "source": "system", "content": "（用户/主 Agent 的追加指示）" + chr(10) + text})
         self.note("note", f"收到追加指示：{text[:80]}")
 
     def on(self, event, fn):
@@ -230,6 +239,8 @@ class Agent:
                     ui.error(f"[扩展 {f.name} 加载失败，已跳过] {e!r}")
 
     def add_usage(self, usage):
+        if self.shared_budget:
+            self.shared_budget.charge(usage)
         for k in usage:
             self.usage[k] += usage[k]
 
@@ -240,9 +251,15 @@ class Agent:
 
     def tool_specs(self):
         """发给模型的工具列表。swarm 模式开着、且不是子 Agent 时多一个 swarm 工具；关掉就消失。"""
-        specs = [BASH_TOOL, *self.mcp.get_tool_specs()]
+        if self.is_worker and self.plan_mode:
+            return [BASH_TOOL, *(t for t in file_tools.TOOLS if t["name"] == "read")]
+        if self.write_paths:
+            return [BASH_TOOL, *file_tools.TOOLS]
+        specs = [BASH_TOOL, *file_tools.TOOLS, *self.mcp.get_tool_specs()]
         if self.swarm_mode and not self.is_worker:
-            specs += [swarm.SWARM_TOOL, swarm.STATUS_TOOL, swarm.SEND_TOOL, swarm.KILL_TOOL]
+            specs += [*coordination.TOOLS, swarm.STATUS_TOOL]
+            if self.config.get("swarm_legacy_tools") is True:
+                specs += [swarm.SWARM_TOOL, swarm.SEND_TOOL, swarm.KILL_TOOL]
         return specs
 
     def build_system(self, task=None):
@@ -253,25 +270,32 @@ class Agent:
             system = self.emit("before_agent_start", system)
         sections = []
         if self.plan_mode:
-            sections.append(plan.PROMPT_SECTION)
+            if self.is_worker:
+                sections.append(f"Read-only assignment. Use read or these Bash commands: {plan.allowed_summary()}. "
+                                "Follow the task constraints even if a command is available.")
+            else:
+                sections.append(plan.PROMPT_SECTION)
         if self.swarm_mode and not self.is_worker:
-            sections.append(swarm.PROMPT_SECTION)
+            sections.append(swarm.coordinator_prompt(self.interactive))
         if self.system_extra:
             sections.append(self.system_extra)
         return (chr(10) * 2).join([system, *sections]) if sections else system
 
     def call_model(self, system, allow_tools=True):
         tools = self.tool_specs()
+        messages = request_history(self.messages) if self.config.get("compress_tool_history") is True else self.messages
+        if allow_tools and swarm.needs_checkpoint(self, messages):
+            system += "\n\n" + swarm.CHECKPOINT
         # 子 Agent 并行跑时共用同一个终端，转圈和流式输出会互相打架，所以只有主 Agent 用
         sink = self.stream_sink if not self.is_worker else None
         with (nullcontext() if self.is_worker else ui.thinking()):
             if sink is not None and hasattr(self.provider, "stream"):
                 try:
-                    reply = wait_interruptibly(self.provider.stream, system, self.messages, tools, allow_tools, sink)
+                    reply = wait_interruptibly(self.provider.stream, system, messages, tools, allow_tools, sink)
                 finally:
                     sink.end()
             else:
-                reply = wait_interruptibly(self.provider.complete, system, self.messages, tools, allow_tools)
+                reply = wait_interruptibly(self.provider.complete, system, messages, tools, allow_tools)
         self.last_streamed = sink is not None
         self.add_usage(reply["usage"])
         self.context_tokens = reply["usage"]["input"] + reply["usage"]["output"]
@@ -281,6 +305,13 @@ class Agent:
         """执行一个工具调用，返回要交给模型的工具结果文字。"""
         name, args = call["name"], call["args"]
         command = args.get("command", "")
+        block = coordination.guard(self, name, args)
+        if block:
+            return f"已被拦截:{block}"
+        if self.is_worker and self.plan_mode and name not in ("read", "bash"):
+            return "已被拦截:只读子 Agent 仅允许 read 和只读 bash"
+        if self.plan_mode and name in file_tools.NAMES and name != "read":
+            return "已被拦截:计划模式禁止修改文件"
         if self.plan_mode and name == "bash":
             # 计划模式的拦截放在钩子之前：这里已经判定过，就不必再让 permission_gate 之类的扩展去问用户
             blocked = plan.violation(command)
@@ -289,36 +320,91 @@ class Agent:
         reason = self.emit("tool_call", None, call=call)
         if reason:
             return f"已被拦截:{reason}"
+        if self.is_worker and name == "read":
+            return coordination.capture(self, args)
+        if name in file_tools.NAMES:
+            return self.files.run(name, args)
         if name == "bash":
             if not command:
                 return "缺少command参数"
             return run_bash(command, self.cwd)
         if self.swarm_mode and not self.is_worker:
-            if name == "swarm":
-                return swarm.run(self, args)
+            if self.config.get("swarm_legacy_tools") is True:
+                if name == "swarm":
+                    if self._spent():
+                        return "共享 Token 预算已用完"
+                    return swarm.run(self, args)
+                if name == "agent_send":
+                    name = "send_message"
+                if name == "agent_kill":
+                    target = str(args.get("name") or "").strip()
+                    reason = str(args.get("reason") or "主 Agent 终止")
+                    if target.lower() == "all":
+                        return f"已终止 {self.subagents.kill_all(reason)} 个后台子 Agent"
+                    sub = self.subagents.get(target)
+                    if not sub:
+                        return f"没有名叫 {target!r} 的子 Agent"
+                    return f"已终止 {target}" if sub.kill(reason) else f"{target} 已经结束"
+            if name == "spawn_agent":
+                return coordination.start(self, args)
+            if name == "wait_agent":
+                return coordination.wait(self, args)
+            if name == "read_evidence":
+                return coordination.evidence(self, args)
+            if name == "close_agent" and str(args.get("name", "")).strip().lower() == "all":
+                return "close_agent 必须指定单个任务名"
             if name == "agent_status":
+                ref = str(args.get("name") or "").strip()
+                if ref:
+                    sub = self.subagents.get(ref)
+                    return sub.view() if sub else f"没有名叫 {ref} 的子 Agent"
                 return self.subagents.board()
-            if name == "agent_send":
+            if name == "send_message":
                 sub = self.subagents.get(str(args.get("name") or ""))
                 if sub is None:
                     return f"没有名叫 {args.get('name')!r} 的子 Agent，用 agent_status 查看"
                 if not sub.send(str(args.get("message") or "")):
                     return f"{sub.name} 已经结束（{sub.status}），收不到新指示；需要继续就重新派一个"
                 return f"已把指示追加给 {sub.name}，它会在下一步收到"
-            if name == "agent_kill":
+            if name == "close_agent":
                 target = str(args.get("name") or "").strip()
-                if target.lower() == "all":
-                    return f"已终止 {self.subagents.kill_all(str(args.get('reason') or '主 Agent 终止'))} 个后台子 Agent"
                 sub = self.subagents.get(target)
                 if sub is None:
                     return f"没有名叫 {target!r} 的子 Agent，用 agent_status 查看"
-                return (f"已终止 {sub.name}，它会在当前步骤结束时停下并回报"
-                        if sub.kill(str(args.get("reason") or "主 Agent 终止")) else f"{sub.name} 已经结束（{sub.status}）")
+                if sub.done.is_set():
+                    return f"{sub.name} 已经结束（{sub.status}）"
+                sub.stop_reason = "主 Agent 终止"
+                sub.kill_event.set()
+                return f"已通知 {sub.name} 停止，当前操作结束后回报"
         if self.mcp.has_tool(name):
             return self.mcp.call_tool(name, args)
         return f"未知工具:{name}"
 
     def run_task(self, task=None):
+        self.limited = False
+        if not self.is_worker and task is not None:
+            self.shared_budget = coordination.Budget(self.config) if self.swarm_mode else None
+        try:
+            return self._run_task(task)
+        except BaseException:
+            if not self.interactive and self.subagents:
+                self.subagents.kill_all("主任务异常中断")
+                self.subagents.wait(self.subagents.items)
+            raise
+
+    def _join_pending(self):
+        if self.interactive or not self.subagents or not self.subagents.items:
+            return False
+        self.subagents.wait(self.subagents.items)
+        if not self.pending_reports():
+            return False
+        self.collect_reports()
+        return True
+
+    def _spent(self):
+        return self.shared_budget and self.shared_budget.exhausted()
+
+    def _run_task(self, task=None):
         """Agent loop：调用模型 → 执行它要的命令 → 把结果喂回去，直到模型不再调用工具。
 
         task 为 None 表示"不追加新的用户消息，只把后台子 Agent 的汇报投进去跑一轮"——
@@ -329,8 +415,8 @@ class Agent:
         system = self.build_system(task)
         if task is not None:
             # REPL 已将附件编成结构化内容，粘贴的日志即使含 [image: ...] 也按原文发送。
-            content = task if self.interactive else parse_user_content(task, self.cwd)
-            self.messages.append({"role": "user", "content": content})
+            content = task if self.interactive or self.is_worker else parse_user_content(task, self.cwd)
+            self.messages.append({"role": "user", "source": "human", "content": content})
             self.save_session()  # 先存一份：任务中途被杀，至少能 /resume 回来
 
         answer, answer_streamed = None, False
@@ -343,12 +429,18 @@ class Agent:
             self.check_inbox()      # 人类 / 主 Agent 的追加指示
             if step and self.take_steering and not self.is_worker:
                 for content in self.take_steering():
-                    self.messages.append({"role": "user", "content": content})
+                    self.messages.append({"role": "user", "source": "human", "content": content})
+            if self._spent():
+                break
             self.emit("turn_start", step)
+            if self._spent():
+                break
             reply = self.call_model(system)
             self.messages.append(reply)
             self.save_session()
             if not reply["tool_calls"]:
+                if self._join_pending():
+                    continue
                 answer, answer_streamed = reply["text"], self.last_streamed
                 break
             for call in reply["tool_calls"]:
@@ -361,8 +453,12 @@ class Agent:
                 else:
                     ui.command(shown, self.label, tool=name)
                 # tool_result 钩子也放在 try 里：扩展处理结果时抛异常，同样回填给模型，不让整个任务崩掉
+                raw_output = ""
                 try:
-                    output = self.dispatch(call)
+                    if self.cancel_event is not None and self.cancel_event.is_set():
+                        raw_output = output = "（子任务已终止，未执行）"
+                    else:
+                        raw_output = output = self.dispatch(call)
                     output = self.emit("tool_result", output, call=call)
                 except Exception as e:
                     output = f"工具:{name},执行出错:{e!r},检查参数后重试!"
@@ -374,16 +470,28 @@ class Agent:
                     self.last_bash_ok = output.partition("\n")[0] == "exit=0"
                 self.note("output", ui.first_line(output))
                 if self.tool_view:
-                    self.tool_view.end(entry, output)
+                    shown_output = output
+                    if name in file_tools.NAMES and output == truncate(raw_output, call):
+                        shown_output = raw_output
+                    self.tool_view.end(entry, shown_output)
                 else:
-                    ui.output(output, self.label)
+                    if name in file_tools.NAMES and output.startswith("+"):
+                        from sevolo.tool_view import diff_text
+                        ui.console.print(diff_text(output))
+                    else:
+                        ui.output(output, self.label)
                 self.messages.append({"role": "tool", "tool_call_id": call["id"], "content": output})
             self.save_session()  # 一步的工具结果都写完了再存，减少写盘次数
 
         if answer is None:
             self.check_cancel()
-            answer = self.summarize(system)
-            answer_streamed = self.last_streamed
+            self.limited = True
+            self._join_pending()
+            if self._spent():
+                answer = "共享 Token 预算已达到，任务可能未完成。"
+            else:
+                answer = self.summarize(system)
+                answer_streamed = self.last_streamed
         self.last_answer_streamed = answer_streamed
         self.save_session()
         self.emit("agent_end", answer)
@@ -394,7 +502,7 @@ class Agent:
         system 和工具定义都不变，请求前缀和上一步一样，缓存能命中；总结说明作为一条 user 消息追加在历史末尾；
         工具定义照发，但用 tool_choice 禁止调用。之前把说明拼在 system 末尾、又允许调工具，
         实测模型两次接着调 bash、文字为空，缓存也全部失效。"""
-        self.messages.append({"role": "user", "content": SUMMARY_PROMPT.format(max_steps=self.max_steps)})
+        self.messages.append({"role": "user", "source": "summary", "content": SUMMARY_PROMPT.format(max_steps=self.max_steps)})
         reply = self.call_model(system, allow_tools=False)
         # 个别网关不认 tool_choice，模型仍然调了工具：丢掉这些调用，否则历史里会留下没有结果的工具调用，下一轮请求被拒绝
         reply["tool_calls"] = []

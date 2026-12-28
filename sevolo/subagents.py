@@ -30,9 +30,15 @@ KILLED = "已终止"
 class Subagent:
     """一次后台运行。状态只由自己线程改写，读的一方（UI / 主 Agent）容忍读到旧值。"""
 
-    def __init__(self, manager, name, brief, max_steps, depends_on=None):
+    def __init__(self, manager, name, brief, max_steps, depends_on=None, *, role="worker"):
         self.manager = manager
         self.name = name or f"agent-{next(_ids)}"
+        self.role = role
+        # Snapshot permissions before the child thread starts, even if the user toggles Plan later.
+        self.read_only = getattr(manager.owner, "plan_mode", False) or role in ("explorer", "verifier", "reviewer")
+        self.paths = frozenset()
+        self.budget = getattr(manager.owner, "shared_budget", None)
+        self.model = None
         self.brief = brief
         self.max_steps = max_steps
         self.depends_on = list(depends_on or [])  # verifier 要等这些 worker 结束
@@ -71,14 +77,14 @@ class Subagent:
         text = (text or "").strip()
         if not text:
             return False
-        if self.status in (DONE, FAILED, KILLED):
+        if self.status not in (WAITING, RUNNING):
             return False
         self.inbox.append(text)
         return True
 
     def kill(self, reason="用户终止"):
         """强制终止：置位标记 + 给线程注入 KeyboardInterrupt（和 repl 的中断同一套办法）。"""
-        if self.status in (DONE, FAILED, KILLED):
+        if self.status not in (WAITING, RUNNING):
             return False
         self.stop_reason = reason
         self.kill_event.set()
@@ -95,16 +101,23 @@ class Subagent:
     def step_text(self):
         return f"{self.step}/{self.max_steps}" if self.max_steps else f"{self.step}/∞"
 
+    def tokens(self):
+        usage = getattr(self.agent, "usage", {})
+        return usage.get("input", 0) + usage.get("output", 0)
+
     def summary(self):
         """一行状态：名字、状态、步数、耗时、最近动作。侧栏和 agent_status 都用它。"""
-        line = f"{self.name}：{self.status} · {self.step_text()} · {self.elapsed():.0f}s"
-        if self.last_action and self.status in (WAITING, RUNNING):
+        line = f"{self.name} [{self.role}]：{self.status} · {self.step_text()} · {self.elapsed():.0f}s"
+        line += f" · {self.tokens():,} Token"
+        if self.status == WAITING:
+            line += " · 等待 " + "、".join(s.name for s in self.depends_on if not s.done.is_set())
+        elif self.last_action and self.status == RUNNING:
             line += f" · {self.last_action}"
         return line
 
     def view(self, n=12):
         """给 /agent 看的详情：任务说明 + 最近轨迹 + 结果。"""
-        lines = [f"# 子 Agent：{self.name}",
+        lines = [f"# 子 Agent：{self.name} [{self.role}] · {self.tokens():,} Token",
                  f"状态：{self.status} · {self.step_text()} · {self.elapsed():.0f}s",
                  f"任务：{self.brief}"]
         if self.stop_reason:
@@ -130,8 +143,8 @@ class Manager:
 
     # ---------- 派发 ----------
 
-    def spawn(self, name, brief, max_steps, depends_on=None):
-        sub = Subagent(self, name, brief, max_steps, depends_on)
+    def spawn(self, name, brief, max_steps, depends_on=None, *, role="worker"):
+        sub = Subagent(self, name, brief, max_steps, depends_on, role=role)
         with self.lock:
             self.items.append(sub)
         return sub
@@ -148,9 +161,13 @@ class Manager:
                 sub.agent = child
                 if sub.kill_event.is_set():  # 还没开始就被 kill 了
                     raise KeyboardInterrupt
-                sub.status = RUNNING
+                if not sub.depends_on:
+                    sub.status = RUNNING
                 sub.answer = run(child, sub) or ""
-                sub.status = DONE
+                if sub.kill_event.is_set():
+                    sub.status = KILLED
+                else:
+                    sub.status = "部分完成" if getattr(child, "limited", False) is True else DONE
             except KeyboardInterrupt:
                 sub.status = KILLED
                 sub.stop_reason = sub.stop_reason or "被中断"
@@ -169,9 +186,9 @@ class Manager:
     # ---------- 查找 ----------
 
     def get(self, ref):
-        """按名字找，名字必须唯一（重名时派发就被拒绝了，见 swarm）。"""
+        """同名任务结束后可复用名字，管理命令只定位最新一项。"""
         ref = (ref or "").strip()
-        return next((s for s in self.items if s.name == ref), None)
+        return next((s for s in reversed(self.items) if s.name == ref), None)
 
     def active(self):
         return [s for s in self.items if s.status in (WAITING, RUNNING)]
@@ -182,15 +199,15 @@ class Manager:
 
     # ---------- 汇报 ----------
 
-    def collect_reports(self):
+    def collect_reports(self, batch=None, *, limit=MAX_BOARD_CHARS):
         """把还没交给主 Agent 的已完成汇报取出来并标记已读。只在父 Agent 的步骤边界调用。"""
         with self.lock:
             out = []
-            for s in self.items:
+            for s in (self.items if batch is None else batch):
                 if s.reported or not s.done.is_set():
                     continue
                 s.reported = True
-                out.append(format_report(s))
+                out.append(format_report(s, limit))
             return out
 
     def has_pending(self):
@@ -200,7 +217,7 @@ class Manager:
         """一次性的共享看板（前台模式 / 查全部状态时用）。"""
         lines = ["# 共享看板"]
         for s in self.items:
-            lines += [f"## {s.name}", f"状态：{s.status} · {s.step_text()} · {s.elapsed():.0f}s"]
+            lines += [f"## {s.name} [{s.role}]", f"状态：{s.status} · {s.step_text()} · {s.elapsed():.0f}s"]
             if s.status in (WAITING, RUNNING):
                 lines.append(f"正在做：{s.last_action or '（思考中）'}")
             elif s.answer:
@@ -228,7 +245,7 @@ class Manager:
         return True
 
 
-def format_report(s):
+def format_report(s, limit=MAX_BOARD_CHARS):
     """交给主 Agent 的一段汇报。带上状态和步数，模型才知道该不该重派。"""
     head = f"# 子 Agent 汇报：{s.name}（{s.status}，{s.step_text()}，{s.elapsed():.0f}s）"
     if s.status == KILLED:
@@ -237,4 +254,8 @@ def format_report(s):
         body = f"执行出错：{s.error}"
     else:
         body = s.answer or "（没有文字汇报）"
-    return f"{head}\n{body[:MAX_BOARD_CHARS]}"
+    report = f"{head}\n{body}"
+    if len(report) > limit:
+        suffix = "…（汇报已截断）"
+        return report[:limit - len(suffix)] + suffix
+    return report

@@ -25,7 +25,7 @@ from prompt_toolkit.patch_stdout import patch_stdout
 from prompt_toolkit.styles import Style
 from rich.text import Text
 
-from sevolo import clipboard, ui
+from sevolo import clipboard, ui, session as session_store
 from sevolo.commands import COMMANDS, run_command
 from sevolo.config import HOME_DIR
 from sevolo.tool_view import ToolView
@@ -134,6 +134,7 @@ class Repl:
         self.worker_done = None     # 上面那个线程结束时置位。判断忙不忙看它，不看 is_alive（原因见 start_task）
         self.busy_since = None      # 不为 None 时，状态行显示转圈和计时
         self.pending_ask = None     # 扩展在等用户回答 y/N 时：(Event, 存答案的 dict)
+        self.rewind_pending = False
         self.last_ctrl_c = 0.0      # 上一次在空闲时按 Ctrl+C 的时间，用来判断"连按两次退出"
         self.focus = None           # 不为 None 时，输入的文字发给这个后台子 Agent（/agent <名字> 进入）
         self.wake_rounds = 0        # 自动续轮次数，防止子 Agent 反复汇报把终端刷爆
@@ -156,13 +157,24 @@ class Repl:
                              auto_suggest=AutoSuggestFromHistory(), accept_handler=self.on_accept)
         self.transcript = Transcript(self.stream)
         self.buffer.on_text_changed += self.follow_input
+        self.choices = []
+        self.choice = 0
+        self.window_title = None
+        self.picking = Condition(lambda: bool(self.choices))
         self.preview = Condition(lambda: self.transcript.expanded)
         normal = merge_key_bindings([load_key_bindings(), self.keys()])
-        bindings = merge_key_bindings([ConditionalKeyBindings(normal, ~self.preview), self.history_keys()])
+        bindings = merge_key_bindings([
+            ConditionalKeyBindings(normal, ~self.preview & ~self.picking),
+            ConditionalKeyBindings(self.history_keys(), ~self.picking),
+            ConditionalKeyBindings(self.picker_keys(), self.picking),
+        ])
         self.app = Application(layout=self.build_layout(), key_bindings=bindings,
                                style=STYLE, full_screen=True, mouse_support=True, refresh_interval=0.15, erase_when_done=True)
 
-        self.app.timeoutlen = 0.25  # 区分单独 Esc 和 Alt 组合键
+        self.app.before_render += self.sync_title
+        self.app.key_processor.after_key_press += self.transcript.after_key_press
+        self.app.ttimeoutlen = 0.05
+        self.app.timeoutlen = 0.4  # 区分单独 Esc 和 Alt 组合键
 
         # 交互模式下，转圈和确认都改走输入框；rich 的 Live 和 input() 会和输入框抢终端
         ui.thinking = self.thinking
@@ -213,8 +225,116 @@ class Repl:
                                                 padding=0), filter=~self.preview & Condition(lambda: self.transcript.top is None))
         footer = ConditionalContainer(Window(FormattedTextControl(self.preview_status), height=1,
                                              wrap_lines=False, style="class:details"), filter=self.preview)
-        return Layout(HSplit([ConditionalContainer(home, filter=~self.preview),
-                              self.history_window, controls, footer]), focused_element=input_row)
+        chat = HSplit([ConditionalContainer(home, filter=~self.preview),
+                       self.history_window, controls, footer])
+        self.selector = Window(FormattedTextControl(self.choice_text, focusable=True),
+                               wrap_lines=False, always_hide_cursor=True)
+        return Layout(HSplit([ConditionalContainer(chat, filter=~self.picking),
+                              ConditionalContainer(self.selector, filter=self.picking)]),
+                      focused_element=input_row)
+
+    def sync_title(self, app):
+        session = self.agent.session
+        title = "sevolo"
+        if session and session.meta.get("count"):
+            label = session_store.clean_title(session.meta.get("title"))
+            if label:
+                title += ": " + label
+        if title != self.window_title:
+            self.window_title = title
+            app.output.set_title(title)
+
+    def pick_session(self, items):
+        self.choices = [m for m in items if m.get("count") and
+                        (not self.agent.session or m["id"] != self.agent.session.id)]
+        if not self.choices:
+            ui.info("没有其他可恢复的会话")
+            return
+        self.choice = 0
+        self.app.layout.focus(self.selector)
+
+    def choice_text(self):
+        size = self.app.output.get_size()
+        height = max(1, size.rows - 3)
+        start = max(0, min(self.choice - height // 2, len(self.choices) - height))
+        rows = [("class:status.key", f" 恢复会话   {self.choice + 1}/{len(self.choices)}\n"),
+                ("class:status", " ↑↓ / W S 选择    Enter 恢复    Esc 取消\n")]
+        for i, meta in enumerate(self.choices[start:start + height], start):
+            title = Text(session_store.clean_title(meta.get("title")) or "未命名会话")
+            extra = f"  {meta.get('updated', '')[:16]}  {meta['count']} 条" if size.columns >= 50 else ""
+            title.truncate(max(1, size.columns - 5 - Text(extra).cell_len), overflow="ellipsis")
+            selected = i == self.choice
+            rows.append(("class:completion-menu.completion.current" if selected else "class:status.key",
+                         (" ❯ " if selected else "   ") + title.plain + extra + "\n"))
+        return rows
+
+    def picker_keys(self):
+        kb = KeyBindings()
+
+        @kb.add("up")
+        @kb.add("w")
+        @kb.add("W")
+        @kb.add("down")
+        @kb.add("s")
+        @kb.add("S")
+        def _(event):
+            delta = -1 if event.key_sequence[0].key in (Keys.Up, "w", "W") else 1
+            self.choice = (self.choice + delta) % len(self.choices)
+
+        @kb.add("escape")
+        @kb.add("c-c")
+        @kb.add("enter")
+        def _(event):
+            sid = self.choices[self.choice]["id"]
+            self.choices = []
+            self.app.layout.focus(self.input_row)
+            if event.key_sequence[0].key == Keys.ControlM:
+                if self.busy() or self.pending or self.has_agents():
+                    ui.info("请等当前任务结束后再恢复会话")
+                    return
+                try:
+                    run_command(self.agent, "/resume " + sid)
+                except Exception as exc:
+                    ui.error(f"恢复会话失败：{exc}")
+
+        @kb.add(Keys.Any)
+        def _(event):
+            pass
+
+        return kb
+
+    def replay(self, messages):
+        """只重绘落盘内容，不派发工具，也不把历史再追加到会话里。"""
+        self.show_welcome = False
+        calls = {}
+        for message in messages:
+            role = message["role"]
+            if role == "user":
+                content = message["content"]
+                text = content if isinstance(content, str) else "".join(
+                    b["text"] if b["type"] == "text" else "[图片]" for b in content)
+                ui.user(ui.first_line(text, 120) if len(text) > 1000 or text.count("\n") >= 10 else text, text)
+            elif role == "assistant":
+                reasoning = message.get("reasoning") or {}
+                data = reasoning.get("data")
+                thought = data if isinstance(data, str) else ""
+                if isinstance(data, list):
+                    thought = "\n".join(b["thinking"] for b in data if b.get("type") == "thinking")
+                if thought:
+                    ui.last_thinking = thought
+                    ui.folded(Text(f"   ∴ 思考 · {len(thought)} 字", ui.MUTED), Text(thought, ui.MUTED))
+                if message.get("text"):
+                    ui.answer(message["text"])
+                for call in message.get("tool_calls", []):
+                    name, args = call["name"], call["args"]
+                    shown = args.get("command", "") if name == "bash" else ui.tool_label(name, args)
+                    calls[call["id"]] = self.tools.begin(name, args, "", shown)
+            elif role == "tool":
+                entry = calls.pop(message["tool_call_id"], None)
+                if entry:
+                    self.tools.end(entry, message["content"], replay=True)
+                else:
+                    ui.plain(message["content"])
 
     def preview_status(self):
         hint = "确认请求等待中，请先退出预览" if self.pending_ask else "↑↓ 滚动   PgUp/PgDn 翻页   Home/End 首尾"
@@ -405,6 +525,20 @@ class Repl:
                 self.buffer.reset()
                 self.buffer.load_history_if_not_yet_loaded()
 
+        @kb.add("escape", "escape", eager=True)
+        def _(event):
+            if self.pending_ask:
+                self.answer_ask("n")
+            elif self.buffer.complete_state:
+                self.buffer.cancel_completion()
+            elif self.busy():
+                self.rewind_pending = True
+                self.interrupt()
+                if not self.busy() and self.rewind_pending:
+                    self.rewind()
+            else:
+                self.rewind()
+
         @kb.add("escape")
         def _(event):
             if self.pending_ask:
@@ -419,7 +553,7 @@ class Repl:
             buffer = event.current_buffer
             # 补全菜单开着时，回车是"选中"（没用方向键挑过就选第一项），不是发送
             state = buffer.complete_state
-            if state and state.completions:
+            if state and state.completions and buffer.text.strip() not in ("/resume", "/new"):
                 buffer.apply_completion(state.current_completion or state.completions[0])
             # 行尾的 \ 加回车表示换行，方便输入多行任务
             elif buffer.document.text_before_cursor.endswith("\\"):
@@ -552,6 +686,7 @@ class Repl:
         return [msg.content for msg in ready]
 
     def start_task(self, msg, mode="steer"):
+        self.rewound_session = None
         """任务接力和接收输入共用同一把锁，最后一次模型响应期间送来的指令也不会丢。"""
         with self.start_lock:
             if self.paused or self.interrupted:
@@ -570,9 +705,13 @@ class Repl:
             while True:
                 if msg is not None:
                     ui.user(msg.preview, msg.content)
+                session = self.agent.session
+                first = msg is not None and session and not self.agent.messages
                 ok = self.run_rounds(msg.content if msg is not None else None)
+                if first and ok and not self.interrupted:
+                    session.suggest_title(self.agent.provider, msg.content)
                 with self.start_lock:
-                    if not ok or self.interrupted or not self.pending:
+                    if self.rewind_pending or not ok or self.interrupted or not self.pending:
                         self.finish_worker(done)
                         return
                     # 如果上一轮已没有工具可调用，迟到的 Steer 优先于排队任务。
@@ -586,10 +725,49 @@ class Repl:
                     self.finish_worker(done)
             self.app.invalidate()
 
+    def rewind(self):
+        self.rewind_pending = False
+        agent = self.agent
+        with self.start_lock:
+            if self.busy() or self.pending or self.has_agents() or agent.pending_reports():
+                ui.info("请先处理排队任务和后台子任务，再回退对话")
+                return
+            try:
+                found = session_store.previous_input(agent.messages, agent.cwd)
+                if not found:
+                    ui.info("没有更早的用户输入")
+                    return
+                history, content = found
+                raw = self.editor.restore(content)
+                if agent.session:
+                    # 原会话仍可通过 /resume 找回，连续回退只更新当前副本。
+                    if agent.session is not getattr(self, "rewound_session", None):
+                        agent.session = session_store.create(agent.cwd, agent.config["api"], agent.config["model"])
+                        self.rewound_session = agent.session
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                ui.error(f"无法回退会话：{exc}")
+                return
+            agent.messages = history
+            agent.context_tokens = 0
+            agent.pending_lesson = None
+            agent.last_bash_ok = False
+            agent.files.seen.clear()
+            agent.save_session()
+        self.tools.clear()
+        self.replay(history)
+        self.show_welcome = not history
+        self.buffer.save_to_undo_stack()
+        self.buffer.text = raw
+        self.buffer.cursor_position = len(raw)
+        self.transcript.top = None
+        self.app.invalidate()
+
     def finish_worker(self, done):
         self.paused = bool(self.pending)
         self.interrupted = False
         done.set()
+        if self.rewind_pending:
+            self.app.loop.call_soon_threadsafe(lambda: self.rewind_pending and self.rewind())
 
     def run_rounds(self, text):
         self.wake_rounds = 0
@@ -686,3 +864,5 @@ class Repl:
                 self.app.run()
         finally:
             ui.console = original
+            self.app.output.clear_title()
+            self.app.output.flush()

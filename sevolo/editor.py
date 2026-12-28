@@ -89,6 +89,17 @@ class Editor(Processor):
             return self.image(path)
         return "".join(ch if ch not in self.blocks else self._store("[文本]", ch) for ch in text)
 
+    def restore(self, content):
+        """从会话恢复输入，图片沿用已保存的内容，不重新打开路径。"""
+        parts = [{"type": "text", "text": content}] if isinstance(content, str) else content
+        raw = []
+        for part in parts:
+            if part["type"] == "image":
+                raw.append(self._store(f"[Image #{len(self.blocks) + 1}]", part))
+            else:
+                raw.extend(self._store("[文本]", c) if c in self.blocks else c for c in part["text"])
+        return "".join(raw)
+
     def message(self, raw):
         preview, parts, run = [], [], []
         for ch in raw:

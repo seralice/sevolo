@@ -8,6 +8,23 @@ from unittest.mock import Mock, patch
 
 
 class CompactTests(unittest.TestCase):
+    def test_request_history(self):
+        history = []
+        for i in range(7):
+            history.extend([dict(role="assistant", tool_calls=[dict(id=str(i), name="bash")]),
+                            dict(role="tool", tool_call_id=str(i),
+                                 content=("exit=1" if i == 1 else "exit=0") + "\n" + "x"*3993)])
+        self.assertIs(compact_module.request_history(history[:-2])[-1], history[-3])
+        view = compact_module.request_history(history)
+        self.assertEqual(len(view), len(history))
+        self.assertEqual(view[1]["tool_call_id"], "0")
+        self.assertIn("历史输出省略", view[1]["content"])
+        self.assertEqual(len(history[1]["content"]), 4000)
+        self.assertEqual(view[3], history[3])
+        self.assertEqual(view[-4:], history[-4:])
+        history[0]["reasoning"] = {"api": "anthropic"}
+        self.assertIs(compact_module.request_history(history), history)
+
     def test_threshold(self):
         for override, limit in [(None, 272_000), ("32000", 32_000)]:
             with self.subTest(override=override), patch.dict(os.environ):

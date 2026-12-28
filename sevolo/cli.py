@@ -45,11 +45,15 @@ def run_one(agent, task):
 
 
 def main():
+    args = sys.argv[1:]
+    swarm_enabled = args[:1] == ["--swarm"]
+    if swarm_enabled:
+        args = args[1:]
     try:
         config = load_config()
     except ConfigError as exc:
         sys.exit(str(exc))
-    if not config["api_key"] and len(sys.argv) == 1 and sys.stdin.isatty() and sys.stderr.isatty():
+    if not config["api_key"] and not args and sys.stdin.isatty() and sys.stderr.isatty():
         from sevolo.setup import wizard
         config = wizard()
         if config is None:
@@ -63,6 +67,7 @@ def main():
     GUARD = snapshot.Guard(ui)
 
     agent = Agent(config, Path.cwd())
+    agent.swarm_mode = swarm_enabled
     # 每个进程开一个新会话：/clear 和下次启动都换 id，旧会话不会被覆盖
     agent.session = session_store.create(Path.cwd(), config["api"], config["model"])
     try:
@@ -73,10 +78,10 @@ def main():
     agent.load_extensions()
     agent.emit("session_start")
 
-    if len(sys.argv) > 1 or not sys.stdin.isatty():
+    if args or not sys.stdin.isatty():
         agent.max_steps = MAX_STEPS  # 无人值守：没人按 Ctrl+C，要有步数上限
-    if len(sys.argv) > 1:
-        run_one(agent, " ".join(sys.argv[1:]))
+    if args:
+        run_one(agent, " ".join(args))
         return
 
     if sys.stdin.isatty():

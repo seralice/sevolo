@@ -2,7 +2,6 @@
 from sevolo import session as session_store
 from sevolo import codex_memory, handbook, memory, snapshot, toolbox, ui
 from sevolo.subagents import RUNNING, WAITING
-from sevolo.prompt import build_system_prompt
 from sevolo.providers import EFFORTS, PROVIDERS
 
 
@@ -41,7 +40,7 @@ def cmd_tools(agent, arg):
 
 
 def cmd_system(agent, arg):
-    ui.plain(build_system_prompt(agent.cwd, agent))
+    ui.plain(agent.build_system())
 
 
 def cmd_memory(agent, arg):
@@ -180,17 +179,21 @@ def cmd_usage(agent, arg):
     ui.info(f"输入: {ui.k(u['input'])} | 输出: {ui.k(u['output'])} | 缓存读: {ui.k(u['cache_read'])}")
 
 
-def cmd_clear(agent, arg):
+def cmd_new(agent, arg):
     """新开一个会话，而不是清空内存继续写同一个文件——旧会话要能 /resume 回来。"""
-    old = agent.session.id if agent.session else "（未落盘）"
     agent.pending_lesson = None
     agent.messages.clear()
     if agent.tool_view:
         agent.tool_view.clear()
     agent.context_tokens = 0
     agent.usage = {k: 0 for k in agent.usage}
+    agent.files.seen.clear()
     agent.session = session_store.create(agent.cwd, agent.config["api"], agent.config["model"])
-    ui.info(f"已新开会话 {agent.session.id}（原会话 {old} 仍可用 /resume 找回）")
+    repl = getattr(agent, "repl", None)
+    if repl:
+        repl.show_welcome = True
+    else:
+        ui.info("已新开会话，原会话仍可用 /resume 找回")
 
 
 def cmd_session(agent, arg):
@@ -207,6 +210,10 @@ def cmd_session(agent, arg):
 
 def cmd_resume(agent, arg):
     target = arg.strip()
+    repl = getattr(agent, "repl", None)
+    if not target and repl:
+        repl.pick_session(session_store.list_recent(session_store.MAX_KEEP))
+        return
     recent = session_store.list_recent()
     if not target:
         if not recent:
@@ -240,7 +247,10 @@ def cmd_resume(agent, arg):
     agent.pending_lesson = None
     if agent.tool_view:
         agent.tool_view.clear()
-    ui.info(f"已恢复会话 {loaded.id}（{len(agent.messages)} 条消息，{loaded.meta.get('cwd', '')}）")
+    if repl:
+        repl.replay(loaded.messages)
+    else:
+        ui.info(f"已恢复会话 {loaded.id}（{len(agent.messages)} 条消息）")
     if loaded.meta.get("cwd") and str(agent.cwd) != loaded.meta["cwd"]:
         ui.info(f"注意：原会话在 {loaded.meta['cwd']} 打开，当前目录是 {agent.cwd}，bash 仍在当前目录执行")
 
@@ -271,9 +281,9 @@ def cmd_swarm(agent, arg):
         return
     agent.swarm_mode = want
     if want:
-        ui.info("Swarm 模式：已开启（模型可以派发后台子 Agent；/agents 查看，/kill 终止）")
+        ui.info("Swarm 已开启，主 Agent 会评估并行调查和分工。/agents 查看，/send 纠偏，/kill 终止")
     else:
-        ui.info("Swarm 模式：已关闭（swarm 工具已从工具列表移除）")
+        ui.info("Swarm 模式：已关闭（派发工具已移除）")
 
 
 # 后台子 Agent：查看、进入、追加指示、终止
@@ -283,6 +293,9 @@ def cmd_agents(agent, arg):
     if not subs:
         ui.info("还没有派发过子 Agent（先 /swarm on，再让它把任务拆开）")
         return
+    active = len(agent.subagents.active())
+    usage = sum(s.tokens() for s in subs)
+    ui.plain(f"本进程派发 {len(subs)} 个子 Agent，活跃 {active} 个，子任务共 {usage:,} Token")
     for s in subs:
         ui.plain(s.summary())
     ui.plain("/agent <名字> 查看详情并进入它的对话窗口；/kill <名字|all> 终止")
@@ -384,7 +397,7 @@ COMMANDS = {
     "/api": (cmd_api, "切换协议：chat / responses / anthropic"),
     "/effort": (cmd_effort, "思考强度：none / low / medium / high / xhigh / max / default"),
     "/usage": (cmd_usage, "查看本次会话的 token 和缓存统计"),
-    "/clear": (cmd_clear, "新开一个会话，旧会话保留可用 /resume 找回"),
+    "/new": (cmd_new, "新开一个会话，旧会话保留可用 /resume 找回"),
     "/session": (cmd_session, "当前会话的 id、路径和消息数"),
     "/resume": (cmd_resume, "列出或恢复之前的会话：/resume <序号|id>"),
     "/memory": (cmd_memory, "管理全局和项目经验 · 兼容 Claude Code 和 Codex 自动记忆"),
@@ -409,6 +422,8 @@ COMMANDS = {
 
 def run_command(agent, line):
     name, _, arg = line.partition(" ")
+    if name == "/clear":  # 兼容旧命令，帮助和补全只展示 /new
+        name = "/new"
     if name not in COMMANDS:
         ui.error(f"未知命令 {name}，输入 /help 查看")
         return

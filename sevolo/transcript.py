@@ -6,14 +6,16 @@ from prompt_toolkit.application import get_app
 from prompt_toolkit.formatted_text import ANSI, to_formatted_text
 from prompt_toolkit.formatted_text.utils import split_lines
 from prompt_toolkit.layout.controls import UIControl, UIContent
-from prompt_toolkit.mouse_events import MouseEventType
+from prompt_toolkit.mouse_events import MouseButton, MouseEventType
 from rich.text import Text
 
-from sevolo import ui
+from sevolo import clipboard, ui
 
 
 def lines(ansi):
-    return list(split_lines(to_formatted_text(ANSI(ansi.rstrip("\n")))))
+    # 换行产生的空片段不占字符位置，不能计入鼠标列索引。
+    return [[part for part in row if part[1]]
+            for row in split_lines(to_formatted_text(ANSI(ansi.rstrip("\n"))))]
 
 
 class Transcript(UIControl):
@@ -27,6 +29,10 @@ class Transcript(UIControl):
         self.page = 1
         self.top = None
         self.limit = 0
+        self.visible = []
+        self.anchor = None
+        self.viewport = None
+        self.drag_event = False
 
     def is_focusable(self):
         return self.expanded
@@ -39,22 +45,65 @@ class Transcript(UIControl):
         with self.lock:
             self.blocks.clear()
         self.top = None
+        self.anchor = None
 
     def scroll(self, delta):
+        self.anchor = None
         start = self.limit if self.top is None else self.top
         self.top = max(0, start + delta)
         if self.top >= self.limit:
             self.top = None
 
+    def after_key_press(self, processor):
+        # 松手落在其他控件时，输出区收不到 mouse up。离开输出区或打字即取消拖选。
+        if not self.drag_event:
+            self.anchor = None
+        self.drag_event = False
+
+    def selection(self):
+        (first, left), (last, right) = sorted((self.anchor, self.end))
+        for y in range(first, last + 1):
+            yield y, slice(left if y == first else 0, right + 1 if y == last else None)
+
     def mouse_handler(self, mouse_event):
-        if mouse_event.event_type == MouseEventType.SCROLL_UP:
-            self.scroll(-3)
-        elif mouse_event.event_type == MouseEventType.SCROLL_DOWN:
-            self.scroll(3)
+        self.drag_event = True
+        event = mouse_event.event_type
+        if event in (MouseEventType.SCROLL_UP, MouseEventType.SCROLL_DOWN):
+            self.scroll(-3 if event == MouseEventType.SCROLL_UP else 3)
+            return
+        button = mouse_event.button
+        point = mouse_event.position
+        pos = point.y, point.x
+        if event == MouseEventType.MOUSE_DOWN:
+            self.anchor = None
+            if button == MouseButton.LEFT and 0 <= point.y < len(self.visible):
+                self.anchor = self.end = pos
+        elif self.anchor is not None and 0 <= point.y < len(self.visible):
+            self.end = pos
+            if event == MouseEventType.MOUSE_MOVE and button == MouseButton.NONE:
+                self.anchor = None
+            elif event == MouseEventType.MOUSE_UP:
+                copy = button in (MouseButton.LEFT, MouseButton.NONE, MouseButton.UNKNOWN) and pos != self.anchor
+                spans = list(self.selection()) if copy else []
+                self.anchor = None
+                text = "\n".join("".join(c for _, c in self.visible[y][span]).rstrip() for y, span in spans)
+                if text.strip() and not clipboard.copy_text(text):
+                    ui.error("无法写入系统剪贴板，可尝试按住 Shift 拖选。")
         else:
             return NotImplemented
 
     def create_content(self, width, height):
+        viewport = width, height, self.expanded, self.top
+        # 拖选时固定可见行，避免流式输出把选区推走。
+        if self.anchor is not None and self.viewport == viewport:
+            rows = self.visible.copy()
+            if self.anchor != self.end:
+                for y, span in self.selection():
+                    rows[y] = rows[y].copy()
+                    rows[y][span] = [(style + " reverse", c) for style, c in rows[y][span]]
+            return UIContent(get_line=rows.__getitem__, line_count=len(rows), show_cursor=False)
+        self.anchor = None
+        self.viewport = viewport
         self.width = max(1, width)
         self.page = max(1, height - 1)
         with self.lock:
@@ -80,4 +129,5 @@ class Transcript(UIControl):
         visible = rows[start:start + height]
         if not self.expanded and self.top is None:
             visible = [[]] * (height - len(visible)) + visible
+        self.visible = visible
         return UIContent(get_line=visible.__getitem__, line_count=len(visible), show_cursor=False)

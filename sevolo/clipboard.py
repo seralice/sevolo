@@ -111,3 +111,29 @@ def text_from_clipboard():
         except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
             continue
     return None
+
+
+def copy_text(text):
+    """选区只通过标准输入传给剪贴板工具。"""
+    import sys
+    if sys.platform == "win32":
+        script = ("$ErrorActionPreference='Stop';"
+                  "[Console]::InputEncoding=[Text.UTF8Encoding]::new($false);"
+                  "Set-Clipboard -Value ([Console]::In.ReadToEnd())")
+        commands = [[ps, "-NoProfile", "-NonInteractive", "-STA", "-Command", script]
+                    for ps in ("powershell", "pwsh")]
+    elif sys.platform == "darwin":
+        commands = [["pbcopy"]]
+    else:
+        commands = [["wl-copy"], ["xclip", "-selection", "clipboard"], ["xsel", "--clipboard", "--input"]]
+    for cmd in commands:
+        if not shutil.which(cmd[0]):
+            continue
+        try:
+            subprocess.run(cmd, input=text.encode("utf-8"), stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, check=True, timeout=3,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            return True
+        except (OSError, subprocess.SubprocessError):
+            continue
+    return False

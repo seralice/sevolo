@@ -32,7 +32,7 @@ def main():
         print(f"sevolo {__version__}")
         return
     if args in (["--help"], ["-h"]):
-        print("用法：sevolo [任务] | init | doctor | --version | --self-check [--live] | --verify-self")
+        print("用法：sevolo [--swarm] [任务] | init | doctor | --version | --self-check [--live] | --verify-self")
         print("恢复：sevolo --rollback [快照 ID] | --no-recover")
         print("交互模式输入 /help 查看命令。--live 会调用真实模型，可能计费。")
         return

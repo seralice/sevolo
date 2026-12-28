@@ -149,8 +149,7 @@ def to_ansi(renderable, width):
 
 def thinking_line(seconds, chars, done):
     verb = "思考了" if done else "思考中"
-    tail = " · Ctrl+O 查看" if done else ""
-    return Text(f"∴ {verb} {seconds:.0f}s · {chars} 字{tail}", f"italic {MUTED}")
+    return Text(f"∴ {verb} {seconds:.0f}s · {chars} 字", f"italic {MUTED}")
 
 
 def answer_block(text):
@@ -264,6 +263,16 @@ def show_thinking():
 
 def tool_label(name, args):
     """非 bash 工具在屏幕上的一行描述。swarm 的参数里有整段 brief，原样打出来会刷满一屏。"""
+    from sevolo.file_tools import NAMES
+    if name in NAMES:
+        label = f"{name}  {args.get('path', '')}"
+        if name == "read" and ("offset" in args or "limit" in args):
+            label += f"  从第 {args.get('offset', 1)} 行起"
+            if "limit" in args:
+                label += f"，最多 {args['limit']} 行"
+        if name == "edit" and isinstance(args.get("edits"), list):
+            label += f"  {len(args['edits'])} 处"
+        return label
     if name == "swarm":
         names = [str(w.get("name")) for w in args.get("workers") or [] if isinstance(w, dict)]
         return f"swarm 派出 {'、'.join(names)}" + (" + verifier" if args.get("verifier") else "")
@@ -379,7 +388,7 @@ def welcome(width, height):
     else:
         lines.append(center(Text("◆ Sevolo", f"bold {PRIMARY}")))
     if width >= 33 and height >= 14:
-        lines.append(center(Text("One tool. Infinite evolution.", MUTED)))
+        lines.append(center(Text("Small core. Infinite evolution.", MUTED)))
     if width >= 43 and height >= 15:
         actions = Text()
         for key, action in (("/resume", "恢复会话"), ("/tools", "工具箱"), ("/check", "自检")):

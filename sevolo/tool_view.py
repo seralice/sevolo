@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 
 from rich.text import Text
 
-from sevolo import ui
+from sevolo import file_tools, ui
 
 
 def clean(value):
@@ -22,18 +22,48 @@ def clipped(value, width):
     return text.plain
 
 
+def diff_text(value, limit=None):
+    """用实际写入前后的差异生成双行号视图，原始结果不包含颜色。"""
+    rows = clean(value).splitlines()
+    added, removed = rows[0].split()
+    body = Text("     ")
+    body.append(added, f"bold {ui.GREEN}")
+    body.append("  " + removed, f"bold {ui.RED}")
+    old = new = 0
+    for i, row in enumerate(rows[1:], 1):
+        if limit and i > limit:
+            body.append(f"\n     … 另有 {len(rows)-i} 行", ui.MUTED)
+            break
+        hunk = file_tools.HUNK.fullmatch(row)
+        if hunk:
+            old, new = int(hunk[1]), int(hunk[3])
+            body.append("\n     " + row, f"{ui.CYAN} on #152739")
+        elif row and row[0] in "+- ":
+            mark = row[0]
+            left, right = (old if mark != "+" else ""), (new if mark != "-" else "")
+            style = {"+": f"{ui.GREEN} on #123426", "-": f"{ui.RED} on #401c26", " ": ui.MUTED}[mark]
+            body.append(f"\n     {left:>4} {right:>4} │ {mark} {row[1:]}", style)
+            old += mark != "+"
+            new += mark != "-"
+        else:
+            body.append("\n     " + row, ui.MUTED)
+    return body
+
+
 @dataclass(frozen=True)
 class Entry:
     number: int
     title: str
     command: str
-    started: float
+    started: float | None
     status: str = "运行中"
     color: str = ui.CYAN
     output: str = ""
     elapsed: float | None = None
 
     def heading(self):
+        if self.started is None:
+            return self.status
         seconds = self.elapsed if self.elapsed is not None else time.monotonic() - self.started
         return f"{self.status} · {seconds:.1f}s"
 
@@ -63,7 +93,6 @@ class Entry:
         preview = lines[-count:] if self.color == ui.RED else lines[:count]
         if len(lines) > count:
             body.append(f"  ·  另有 {len(lines) - count} 行", ui.MUTED)
-        body.append("  ·  Ctrl+O 展开", ui.CYAN)
         for line in preview:
             body.append("\n" + clipped(line, width - 5), ui.TEXT if self.color != ui.GREEN else ui.MUTED)
         return ui.Gutter(body, "     ")
@@ -77,7 +106,7 @@ class ToolView:
 
     def begin(self, name, args, label, shown):
         title = "Bash" if name == "bash" else name
-        command = shown if name == "bash" else json.dumps(args, ensure_ascii=False, indent=2)
+        command = args.get("path", "") if name in file_tools.NAMES else shown if name == "bash" else json.dumps(args, ensure_ascii=False, indent=2)
         with self.lock:
             self.number += 1
             entry = Entry(self.number, clean(title), clean(command), time.monotonic())
@@ -95,8 +124,14 @@ class ToolView:
         ui.folded(prefix, Text(f" #{entry.number}  {entry.title}  {entry.command}", ui.CYAN))
         return entry
 
-    def end(self, entry, result):
+    def end(self, entry, result, *, replay=False):
         finished = entry.finish(result)
+        if replay:
+            finished = replace(finished, started=None, elapsed=None)
+        if entry.title in file_tools.NAMES and finished.color == ui.GREEN:
+            if re.fullmatch(r"\+\d+ -\d+", finished.output.partition("\n")[0]):
+                ui.folded(diff_text(finished.output, 14), diff_text(finished.output))
+                return
         ui.folded(finished.summary(ui.console.width), Text(f" #{entry.number}  {finished.heading()}\n{finished.output}", ui.TEXT))
 
     def clear(self):

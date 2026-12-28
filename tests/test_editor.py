@@ -250,3 +250,84 @@ class InputTests(unittest.IsolatedAsyncioTestCase):
         for width in (28, 40, 46, 56, 74, 80, 110):
             with patch.object(self.repl.app.output, "get_size", return_value=Size(22, width)):
                 self.assertLessEqual(fragment_list_width(self.repl.status_text()), width)
+
+    async def test_resume_picker(self):
+        from sevolo import session
+        with patch.object(session, "SESSIONS_DIR", self.agent.cwd / "sessions"):
+            for name in ["第一个问题", "第二个问题"]:
+                item = session.create(self.agent.cwd)
+                item.save([{"role": "user", "content": name},
+                           {"role": "assistant", "text": "旧回复", "tool_calls": []}])
+            self.agent.session = session.create(self.agent.cwd)
+            await self.send("/resume", "/resume")
+            self.pipe.send_text("\r")
+            await self.until(lambda: len(self.repl.choices) == 2)
+            self.assertNotIn(item.id, str(self.repl.choice_text()))
+            for key, i in [("s", 1), ("w", 0), ("\x1b[B", 1), ("\x1b[A", 0)]:
+                self.pipe.send_text(key)
+                await self.until(lambda: self.repl.choice == i)
+            chosen = self.repl.choices[0]
+            self.pipe.send_text("\r")
+            await self.until(lambda: self.agent.session.id == chosen["id"])
+            self.assertEqual(self.agent.messages[-1]["text"], "旧回复")
+            ui.answer.assert_called_once_with("旧回复")
+            self.assertEqual(self.repl.buffer.text, "")
+            await self.until(lambda: self.repl.window_title == "sevolo: " + chosen["title"])
+            await self.send("/new", "/new")
+            self.pipe.send_text("\r")
+            await self.until(lambda: self.repl.window_title == "sevolo")
+            self.assertTrue(self.repl.show_welcome)
+            self.assertEqual(self.agent.messages, [])
+            self.assertEqual(session.load(chosen["id"]).messages[-1]["text"], "旧回复")
+            sid = self.agent.session.id
+            self.pipe.send_text("/clear\r")
+            await self.until(lambda: self.agent.session.id != sid)
+            self.assertTrue(self.repl.show_welcome)
+
+    async def test_double_escape_human_only(self):
+        from sevolo import session
+        with patch.object(session, "SESSIONS_DIR", self.agent.cwd / "sessions"):
+            original = self.agent.session = session.create(self.agent.cwd)
+            path = self.agent.cwd / "work.py"
+            path.write_bytes(b"changed")
+            history = [
+                {"role": "user", "content": "第一次"},
+                {"role": "assistant", "text": "回答", "tool_calls": []},
+                {"role": "user", "source": "human", "content": "第二次\n多行"},
+                {"role": "user", "source": "summary", "content": "自动总结"},
+                {"role": "user", "source": "subagent", "content": "汇报"},
+                {"role": "user", "source": "tool", "content": "转换结果"}]
+            self.agent.messages = history
+            self.agent.save_session()
+            await self.send("\x1b\x1b", "第二次\n多行")
+            self.assertEqual(self.agent.messages, history[:2])
+            await self.send("\x1b\x1b", "第一次")
+            self.assertEqual(self.agent.messages, [])
+            self.assertEqual(session.load(original.id).messages, history)
+            self.assertEqual(path.read_bytes(), b"changed")
+
+    async def test_rewind_image(self):
+        msg = [{"type":"image", "data":"YQ==", "media_type":"image/png"},
+               {"type":"text", "text":"看看"}]
+        self.agent.messages = [{"role":"user", "source":"human", "content":msg}]
+        self.pipe.send_text("\x1b\x1b")
+        await self.until(lambda: self.repl.buffer.text.endswith("看看"))
+        self.assertEqual(self.repl.editor.message(self.repl.buffer.text).content, msg)
+
+    async def test_rewind_busy(self):
+        def wait(system):
+            while not self.release.wait(.03):
+                pass
+        self.agent.call_model = wait
+        self.pipe.send_text("处理中\r")
+        await self.until(lambda: self.agent.messages and self.repl.busy())
+        await self.send("\x1b\x1b", "处理中")
+        self.assertFalse(self.repl.busy())
+        self.assertEqual(self.agent.messages, [])
+
+    async def test_rewind_archive(self):
+        from sevolo.extensions.compact import archive
+        path = archive(self.agent, [{"role": "user", "source": "human", "content": "压缩前"}])
+        self.agent.messages = [{"role": "user", "source": "summary", "archive": path, "content": "摘要"}]
+        await self.send("\x1b\x1b", "压缩前")
+        self.assertEqual(self.agent.messages, [])

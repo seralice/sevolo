@@ -9,6 +9,46 @@ from sevolo import ui
 
 MAX_CONTEXT = int(os.getenv("SEVOLO_MAX_CONTEXT", "272000"))  # 上一次请求的输入 + 输出超过这个数就压缩
 KEEP_RECENT = 6  # 最近几条消息保留原文
+OUTPUT_BATCH = 16000  # 累积一批再缩短，避免每轮破坏前缀缓存
+
+
+def request_history(messages):
+    """只缩短发给模型的旧工具输出，保留本地原文、工具配对和最近两轮。"""
+    if any((m.get("reasoning") or {}).get("api") == "anthropic" for m in messages):
+        return messages  # 签名依赖原始上下文
+    turns = [i for i, m in enumerate(messages) if m["role"] == "assistant" and m.get("tool_calls")]
+    if len(turns) <= 2:
+        return messages
+    result = messages
+    pending = []
+    size = 0
+    names = {}
+    for i in range(turns[-2]):
+        m = messages[i]
+        if m["role"] == "assistant":
+            names = {c["id"]: c["name"] for c in m.get("tool_calls") or []}
+        if m["role"] != "tool":
+            continue
+        text = m.get("content")
+        if not isinstance(text, str) or len(text) < 1200:
+            continue
+        name = names.get(m.get("tool_call_id"))
+        if not ((name == "bash" and text.startswith("exit=0\n"))
+                or (name == "read" and "│" in text[:20])
+                or (name in ("edit", "write") and text.startswith("+"))):
+            continue
+        pending.append(i)
+        size += len(text)
+        if size >= OUTPUT_BATCH:
+            if result is messages:
+                result = messages.copy()
+            for j in pending:
+                body = messages[j]["content"]
+                brief = body[:320] + f"\n[历史输出省略 {len(body)-640} 字符，按需重新查看]\n" + body[-320:]
+                result[j] = dict(messages[j], content=brief)
+            pending.clear()
+            size = 0
+    return result
 
 SUMMARY_PROMPT = """把下面的对话记录压缩成一段摘要，后续对话会用这段摘要代替原文。必须保留：
 1. 用户的原始要求和后来补充的要求，尽量用原话
@@ -85,7 +125,7 @@ def register(agent):
         # Anthropic 的 thinking 签名绑定了产生它时的全部前文，前面换成摘要后再回传会 400，所以保留下来的消息里去掉；
         # DeepSeek 的 reasoning_content 是明文、不校验前文，而且带 tools 时必须回传，留着
         kept = drop_reasoning(agent.messages[cut:], apis={"anthropic"})
-        agent.messages = [{"role": "user", "content": f"上下文已压缩，原会话存储在:{path} 摘要:{summary}"}] + kept
+        agent.messages = [{"role": "user", "source": "summary", "archive": path, "content": f"上下文已压缩，原会话存储在:{path} 摘要:{summary}"}] + kept
         ui.info(f"上下文已压缩：{len(old)} 条消息 → 摘要")
 
 
