@@ -1,12 +1,12 @@
 """Shared management operations for the terminal and the offline-capable CLI."""
 
-import sys
-from pathlib import Path
+from contextlib import contextmanager
 
 from sevolo import config, plugin_store as store, ui
 
 USAGE = """用法：sevolo plugin 操作 [参数]
   list | versions [包名]      查看来源、版本、提交和启用指纹
+  install 目录               仅复制清单声明的本地文件
   install github:作者/仓库[/子目录][@ref]    下载并校验，等待审查
   update 包名 [ref]          并排下载新版本，默认取 GitHub HEAD
   deps 包名@指纹 [本地目录]   从 PyPI 或本地校验并缓存锁定的纯 Python 依赖
@@ -16,6 +16,10 @@ USAGE = """用法：sevolo plugin 操作 [参数]
   disable 包名               停用并取消下次自动加载
   rollback 包名              切回上次核准的版本
   remove 包名@指纹           移除未使用的下载版本"""
+
+
+class Usage(ValueError):
+    pass
 
 
 def describe(pkg, origin=None, status="待核对"):
@@ -68,7 +72,26 @@ def show(kernel, name=None, *, saved_only=False):
     )
 
 
+@contextmanager
+def mutation_lock():
+    from filelock import FileLock, Timeout
+
+    config.HOME_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        with FileLock(config.HOME_DIR / "management.lock", timeout=10):
+            yield
+    except Timeout:
+        raise ValueError("其他管理操作正在进行，请稍后重试") from None
+
+
 def operate(kernel, action, args, *, saved_only=False):
+    if action in ("list", "versions"):
+        return operate_locked(kernel, action, args, saved_only=saved_only)
+    with mutation_lock():
+        return operate_locked(kernel, action, args, saved_only=saved_only)
+
+
+def operate_locked(kernel, action, args, *, saved_only):
     if action in ("list", "versions") and len(args) <= 1:
         return show(kernel, args[0] if args else None, saved_only=saved_only)
     if action == "grant" and len(args) == 2:
@@ -89,7 +112,7 @@ def operate(kernel, action, args, *, saved_only=False):
         pkg = kernel.resolve(args[0])
         wheels = load(pkg, prepare=True, directory=args[1] if len(args) == 2 else None)
         ui.info(f"已校验 {len(wheels)} 个依赖，未执行插件")
-        return
+        return {"verified": len(wheels)}
     if action in ("enable", "disable") and (len(args) == 1 or len(args) == 2 and args[1] == "--session"):
         persistent = len(args) == 1
         if action == "enable":
@@ -112,36 +135,11 @@ def operate(kernel, action, args, *, saved_only=False):
     elif action == "update" and len(args) in (1, 2):
         pkg = store.update(*args)
     else:
-        raise ValueError(USAGE)
+        raise Usage(USAGE)
     describe(pkg, next(info for p, info in store.installed() if p == pkg), "已下载，启用状态未变")
     if pkg.permissions:
         ui.info(f"用 sevolo plugin versions {pkg.name} 查看申请的权限。启用不会自动授权。")
     if pkg.dependencies:
         ui.info(f"审查依赖后运行 sevolo plugin deps {pkg.name}@{pkg.digest[:16]}")
     ui.info(f"审查代码后运行 sevolo plugin enable {pkg.name}@{pkg.digest[:16]}")
-
-
-def main(args):
-    if not args or args[0] in ("help", "-h", "--help"):
-        print(USAGE)
-        return 0
-    from sevolo.agent import Agent
-
-    agent = None
-    try:
-        if "--session" in args:
-            raise ValueError("--session 仅用于交互会话")
-        agent = Agent(
-            dict(config.DEFAULTS),
-            Path.cwd(),
-            manage_only=True,
-            restore_plugins=args[0] in ("enable", "rollback"),
-        )
-        operate(agent.kernel, args[0], args[1:], saved_only=True)
-        return 0
-    except (Exception, SystemExit) as exc:
-        print(f"插件操作失败 {exc}", file=sys.stderr)
-        return 1
-    finally:
-        if agent is not None:
-            agent.kernel.close()
+    return pkg

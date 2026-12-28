@@ -6,7 +6,7 @@ Read bundles for packaging and isolation. See examples/plugins/sandbox-demo for 
 
 Register ctx.provider("echo", complete). Each complete(request) call receives a fresh JSON object containing model, system, messages, tools and allow_tools. Only select a provider you trust with the whole conversation, including prior tool results. The host does not supply SDK settings, environment credentials or an Agent object.
 
-Return text or a dict with text, optional usage and optional tool_calls. Usage has nonnegative integer input, output, cache_read and cache_write. Calls require unique id, a visible name and a dict of args. The agent-tools permission must be explicitly granted before any tools are offered. It allows the provider to drive agent tools, including Bash, subject to the same host checks as other providers. Treat this as high privilege. Never request it for a text-only provider. Responses are complete turns. There is no streaming callback.
+Return text or a dict with text, optional usage and optional tool_calls. Usage has nonnegative integer input, output, cache_read and cache_write. Calls require unique id, a visible name and a dict of args. The agent-tools permission must be explicitly granted before any tools are offered. It allows the provider to drive agent tools, including Bash, subject to the same host checks as other providers. Treat this as high privilege. Never request it for a text-only provider. A generator may yield text chunks and return optional usage and tool_calls. Omit final text when yielding. The host accepts up to 4096 chunks and 256 KiB of JSON delta frames per turn. It joins chunks for history and unattended output. A delegated model request returns a complete response.
 
 ## Interactive UI
 

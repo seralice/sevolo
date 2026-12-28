@@ -180,6 +180,43 @@ class Packages(unittest.TestCase):
         (self.root / filename).write_bytes(raw)
         return {filename: hashlib.sha256(raw).hexdigest()}
 
+    def test_docker_requires_local_image_and_keeps_host_private(self):
+        from unittest.mock import Mock
+        from sevolo import docker_worker as docker
+
+        stage = self.root / "stage"
+        (stage / "app").mkdir(parents=True)
+        (stage / "wheels").mkdir()
+        with patch.dict("os.environ", SEVOLO_API_KEY="secret", DOCKER_HOST="tcp://remote:1234"), \
+                patch.object(docker.shutil, "which", return_value="/bin/docker"), \
+                patch.object(docker.subprocess, "Popen") as start, patch.object(docker, "_connect"):
+            start.return_value.returncode = 0
+            with docker.worker(stage, Mock()):
+                pass
+        cmd = start.call_args.args[0]
+        self.assertIn(docker.IMAGE, cmd)
+        for flag in ("--pull=never", "--network=none", "--cap-drop=ALL", "--read-only", "--user=65534:65534"):
+            self.assertIn(flag, cmd)
+        env = start.call_args.kwargs["env"]
+        self.assertNotIn("SEVOLO_API_KEY", env)
+        self.assertNotIn("DOCKER_HOST", env)
+        mounts = [arg for arg in cmd if arg.startswith("type=bind")]
+        self.assertEqual(len(mounts), 3)
+        for mount in mounts:
+            self.assertIn(f"src={stage}", mount)
+            self.assertTrue(mount.endswith(",readonly"))
+
+    def test_docker_checks_guest_dependency_markers(self):
+        from sevolo import plugin_deps as deps
+
+        with patch.dict("os.environ", SEVOLO_SANDBOX="docker"):
+            lock = self.wheel("samplelib", 'Requires-Python: ==3.12.*\nRequires-Dist: mydep; python_version == "3.12"')
+            with self.assertRaisesRegex(ValueError, "mydep"):
+                deps.load(self.package(dependencies=lock), prepare=True, directory=self.root)
+            lock = self.wheel("samplelib", "Requires-Python: >=3.13")
+            with self.assertRaisesRegex(ValueError, "Python"):
+                deps.load(self.package(dependencies=lock), prepare=True, directory=self.root)
+
     def test_transitive_and_tampered_dependencies(self):
         from sevolo import plugin_deps as deps
 

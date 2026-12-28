@@ -1,6 +1,8 @@
-"""One disposable Bubblewrap worker per operation. No host code imports the bundle."""
+"""One disposable isolated worker per operation. No host code imports the bundle."""
 
+from contextlib import contextmanager
 import json
+import os
 from pathlib import Path
 import socket
 import time
@@ -79,10 +81,10 @@ def _frame(value, limit=MAX_IO):
     return data
 
 
-def _exchange(sock, proc, request, broker):
+def _exchange(sock, proc, request, broker, *, startup=0):
     from sevolo.plugin_access import MAX_REQUESTS
 
-    deadline = time.monotonic() + TIMEOUT
+    deadline = time.monotonic() + TIMEOUT + startup
 
     def remaining():
         budget = deadline - time.monotonic()
@@ -90,7 +92,8 @@ def _exchange(sock, proc, request, broker):
             raise TimeoutError
         return budget
 
-    for index in range(MAX_REQUESTS + 1):
+    index = chunks = size = 0
+    while True:
         sock.settimeout(remaining())
         sock.sendall(request)
         raw = bytearray()
@@ -110,8 +113,21 @@ def _exchange(sock, proc, request, broker):
             if proc.wait(timeout=remaining()) == 0:
                 return packet["result"]
             break
+        if packet.keys() == {"delta"} and broker and broker.op == "provider":
+            chunks += 1
+            size += len(raw)
+            if chunks > 4096 or size > MAX_IO:
+                raise ValueError("沙箱流式输出过大")
+            broker.agent.check_cancel()
+            delta = text(packet["delta"])
+            if broker.sink is not None:
+                broker.sink.text(delta)
+            broker.parts.append(delta)
+            request = _frame({"ack": True})
+            continue
         if not broker or packet.keys() != {"request", "value"} or index == MAX_REQUESTS:
             break
+        index += 1
         # Only the host chooses the plugin identity, project, role and operation.
         start = time.monotonic()
         value = broker.request(packet["request"], packet["value"])
@@ -136,31 +152,71 @@ def invoke(pkg, wheels, op="describe", name=None, args=None, *, broker=None):
         for filename, content in wheels:
             (stage / "wheels" / filename).write_bytes(content)
         parent, child = socket.socketpair()
+        backend = _backend()
         with parent, child:
             try:
-                proc = subprocess.Popen(
-                    command(stage),
-                    stdin=child,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    env={"LC_ALL": "C.UTF-8"},
-                    cwd="/",
-                )
-            except OSError:
-                raise ValueError("无法启动插件沙箱") from None
-            child.close()
-            try:
-                return _exchange(parent, proc, data, broker)
+                if backend == "docker":
+                    from sevolo.docker_worker import worker
+                else:
+                    worker = _bubblewrap
+                with worker(stage, child) as proc:
+                    return _exchange(parent, proc, data, broker, startup=5 if backend == "docker" else 0)
             except (TimeoutError, subprocess.TimeoutExpired):
                 raise ValueError("沙箱调用超时") from None
             except PermissionError:
                 raise
             except OSError:
-                raise ValueError("沙箱通信失败") from None
-            finally:
-                if proc.poll() is None:
-                    proc.kill()
-                proc.wait()
+                raise ValueError("沙箱启动或通信失败") from None
+
+
+@contextmanager
+def _bubblewrap(stage, child):
+    proc = subprocess.Popen(
+        command(stage),
+        stdin=child,
+        stdout=child,
+        stderr=subprocess.DEVNULL,
+        env={"LC_ALL": "C.UTF-8"},
+        cwd="/",
+    )
+    child.close()
+    try:
+        yield proc
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
+
+
+def _backend():
+    value = os.getenv("SEVOLO_SANDBOX", "bubblewrap")
+    if value not in ("bubblewrap", "docker"):
+        raise ValueError("SEVOLO_SANDBOX 仅支持 bubblewrap 或 docker")
+    return value
+
+
+def probe():
+    from types import SimpleNamespace
+
+    result = {
+        "backend": _backend(),
+        "project_files": hasattr(os, "O_NOFOLLOW") and os.open in os.supports_dir_fd,
+    }
+    if result["backend"] == "docker":
+        from sevolo.docker_worker import IMAGE
+
+        result["image"] = IMAGE
+    pkg = SimpleNamespace(files=(("plugin.py", b"def setup(ctx): pass"),))
+    try:
+        if invoke(pkg, ()) != [[], [], [], [], []]:
+            raise ValueError("自检返回异常")
+    except ValueError as exc:
+        if "image" in result:
+            raise ValueError(
+                f"请检查本地 Docker 引擎和镜像，准备命令 docker pull {result['image']}"
+            ) from exc
+        raise
+    return result
 
 
 def text(value):

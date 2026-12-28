@@ -299,7 +299,10 @@ class Agent:
         with (nullcontext() if quiet else ui.thinking()):
             if sink is not None:
                 try:
-                    reply = wait_interruptibly(self.provider.stream, system, messages, tools, allow_tools, sink)
+                    if sandboxed:
+                        reply = self.provider.stream(system, messages, tools, allow_tools, sink)
+                    else:
+                        reply = wait_interruptibly(self.provider.stream, system, messages, tools, allow_tools, sink)
                 finally:
                     sink.end()
             else:

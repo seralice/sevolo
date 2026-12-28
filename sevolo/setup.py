@@ -179,7 +179,7 @@ def doctor():
         ok = ok and bool(passed)
 
     check("Python 3.10+", sys.version_info >= (3, 10))
-    for name in ("openai", "anthropic", "prompt_toolkit", "rich", "packaging"):
+    for name in ("openai", "anthropic", "prompt_toolkit", "rich", "packaging", "filelock"):
         check(f"依赖 {name}", importlib.util.find_spec(name) is not None)
     try:
         from sevolo.bash import find_bash

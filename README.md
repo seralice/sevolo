@@ -71,6 +71,44 @@ Anthropic 协议会手动设置 `cache_control` 断点：静态的系统提示�
 
 默认挂载六个包。Swarm 仍要用 `/swarm on` 或 `--swarm` 开启派发。`/swarm off` 保留管理命令，`/disable swarm` 会一起移除该包的工具、提示和命令。`/enable swarm` 恢复包后可重新开启派发。有子任务运行时请先等待结束。基础包始终启用。
 
+#### 给 AI 和脚本的管理命令
+
+管理操作可直接运行，原有的 `sevolo plugin ...` 命令继续可用。运行 `sevolo --help --json` 查询参数形式，管理命令追加 `--json` 后，标准输出为单个 JSON 对象，包含 `schema`、`command`、`ok` 和 `result` 或 `error`。成功退出码为 0，参数错误为 2，操作失败为 1。普通任务以管理命令开头时用 `sevolo -- 任务`。
+
+```bash
+sevolo config show --json
+sevolo sandbox --json
+sevolo install ./examples/plugins/sandbox-demo --json
+sevolo list --json
+sevolo update sandbox-demo --json
+```
+
+本地安装只复制清单声明的文件。更新会从原目录重新读取，GitHub 来源默认读取远端 HEAD，也可指定分支、标签或提交。相同内容复用已有版本。安装和更新不执行插件入口，不切换启用版本。项目 `.sevolo/packages/` 下的包已自动发现，无需额外安装。管理命令通过 filelock 串行写入，文件锁超时会返回错误。
+
+用返回的 `result.ref` 替换下面的 `包名@指纹`。先审查来源、文件、依赖、权限和作用域，获得授权后再操作。安装到用户目录的插件一经启用，对所有项目生效。文件、网络和模型权限需要单独按项目批准。
+
+| 操作 | 命令 |
+| --- | --- |
+| 查看版本详情，准备已审查的依赖 | `sevolo inspect 包名@指纹 --json`、`sevolo deps 包名@指纹 --json` |
+| 启用、停用、切回上一版本 | `sevolo enable 包名@指纹`、`sevolo disable 包名`、`sevolo rollback 包名` |
+| 查看已启用 API 2 插件的工具参数 | `sevolo tools 包名@指纹 --json` |
+| 从标准输入传入 JSON 对象 | `printf '%s' '{}' \| sevolo call 包名@指纹 工具名 - --json` |
+| 允许一项声明的权限、撤销授权 | `sevolo grant 包名@指纹 权限`、`sevolo revoke 包名 [权限]` |
+
+`call` 和 `tools` 只恢复内置包和已核准的沙箱插件。调用工具可能使用已有授权，包括会计费的模型权限。插件输出需按不可信数据处理。使用 `sevolo config set model 模型名`、`sevolo config unset model` 修改持久配置，允许字段为 `api`、`model`、`ui`、`effort` 和 `safe_mode`。环境变量优先。密钥和地址只报告是否已配置，仍通过原有配置方式设置。
+
+**安全模式** 通过 `sevolo config set safe_mode true` 或 `SEVOLO_SAFE_MODE=1` 开启。下次启动跳过 API 1、自动加载的传统扩展和 MCP，保留启用记录。内置 Bash、文件工具及已授权的沙箱能力仍可使用。默认保持旧版行为。
+
+**可选 Docker 后端** 使用本地 Linux 容器引擎，需提前准备固定摘要的镜像。默认仍使用 Bubblewrap。显式选择后端后，启动失败会拒绝执行，不自动拉取镜像或切换后端。
+
+```bash
+docker pull python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
+export SEVOLO_SANDBOX=docker
+sevolo sandbox --json
+```
+
+Docker 仅挂载临时目录中的包文件、依赖和执行器副本，关闭网络，使用只读根目录、非 root 用户和 seccomp 限制。每次调用单独启动容器，总等待时间增加 5 秒启动余量。宿主需能连接本地 Docker 套接字，拥有 Docker 权限的用户应信任本地引擎。文件授权要求宿主支持安全的目录描述符操作，见自检的 `project_files`。当前已在 Linux 验证。
+
 #### 多文件沙箱包（API 2）
 
 新工具可以打包成多个 Python 模块，使用相对导入并携带 JSON、文本等资源。见[终端列宽示例](examples/plugins/text-width)。目录名须与清单中的包名相同。
@@ -97,7 +135,7 @@ text-width/
 }
 ```
 
-1. 在支持用户命名空间的 Linux 上准备 Bubblewrap（需要 `/usr/bin/bwrap` 支持 `--disable-userns`）和 `libseccomp.so.2`。沙箱无法启动时拒绝加载。其他平台仍可用原有 CLI 和可信插件。
+1. 选择上面的 Docker 后端，或在支持用户命名空间的 Linux 上准备 Bubblewrap（需要 `/usr/bin/bwrap` 支持 `--disable-userns`）和 `libseccomp.so.2`。沙箱无法启动时拒绝加载。其他平台仍可用原有 CLI 和可信插件。
 2. 运行 `sevolo plugin install github:seralice/sevolo/examples/plugins/text-width@refactor/plugin-kernel`。也可以把示例目录复制到项目的 `.sevolo/packages/`，用 `sevolo plugin list` 查看指纹。
 3. 审查清单、源码和依赖来源，使用输出里的实际指纹执行 `sevolo plugin deps text-width@指纹`，再运行 `sevolo plugin enable text-width@指纹`。在交互终端输入 `/width 你好`，结果为 `4 列`。
 4. 离线准备可用 `sevolo plugin deps 包名@指纹 本地wheel目录`。交互命令为 `/deps`。没有 Python 依赖时跳过此步骤。
@@ -123,7 +161,7 @@ SEVOLO_API=box-echo SEVOLO_UI=box-ui sevolo
 
 输入 `?` 显示帮助，普通文本会回显。输入 `note` 时宿主询问是否允许读取该文件一次。使用 `/grant sandbox-demo@指纹 read:note.txt` 可以记住选择，`/revoke sandbox-demo` 撤销该包在当前项目的全部授权。插件启用与权限授权分开管理。
 
-- `ctx.provider(name, complete)` 每次接收模型名、系统提示和对话历史，返回整轮文本或结构化回答。**只选择可信任其处理对话内容的 Provider**。配置密钥和 SDK 客户端留在宿主。沙箱协议暂不支持流式输出。会话标题在本地生成，避免后台重复调用插件。
+- `ctx.provider(name, complete)` 每次接收模型名、系统提示和对话历史，返回整轮文本或结构化回答。**只选择可信任其处理对话内容的 Provider**。配置密钥和 SDK 客户端留在宿主。生成器可逐段 yield 文本，最后 return 用量和工具调用，不能重复返回正文。每轮最多 4096 段，增量 JSON 帧合计最多 256 KiB。宿主代理的模型请求仍整轮返回。会话标题在本地生成，避免后台重复调用插件。
 - `ctx.ui.frontend(name, render)` 接收启动、输入、任务结果事件，可返回文字、提示符、菜单状态和动作。终端、权限确认、斜杠命令和任务快照由宿主处理，只有用户输入原文能提交任务。
 
 在 API 2 清单中通过 `"permissions": ["read:note.txt"]` 等声明权限。插件在回调中通过 `ctx.request(权限, 可选文本)` 按需申请。每次调用最多 8 次申请，其中模型请求最多 1 次。

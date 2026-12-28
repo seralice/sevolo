@@ -72,6 +72,48 @@ class AccessTests(unittest.TestCase):
     def call(self, rule, data=None):
         return self.a.dispatch({"name": "probe", "args": dict(rule=rule, data=data)})
 
+    def test_streaming_and_completion_share_one_protocol(self):
+        self.enable(source="""
+def setup(ctx):
+    def complete(req):
+        yield 'abc'
+        for i in range(10):
+            yield '中'
+        return {'usage':{'output':11}}
+    ctx.provider('echo',complete)
+""")
+        self.a.switch_model(api="echo")
+        self.a.stream_sink = Mock()
+        expected = "abc" + "中"*10
+        self.assertEqual(self.a.run_task("go"), expected)
+        self.assertEqual(self.a.stream_sink.text.call_count, 11)
+        self.a.stream_sink.end.assert_called_once()
+        self.assertEqual(self.a.usage["output"], 11)
+        self.a.stream_sink = None
+        self.assertEqual(self.a.run_task("again"), expected)
+        self.assertEqual(self.a.usage["output"], 22)
+
+    def test_stream_does_not_repeat_completed_text(self):
+        self.enable()
+        self.a.switch_model(api="echo")
+        self.a.stream_sink = Mock()
+        self.assertEqual(self.a.run_task("go"), "go")
+        self.a.stream_sink.text.assert_called_once_with("go")
+
+    def test_invalid_stream_rejected_and_closed(self):
+        self.enable(source="""
+def setup(ctx):
+    def complete(req):
+        yield 'partial'
+        return {'text':'duplicate'}
+    ctx.provider('echo',complete)
+""")
+        self.a.switch_model(api="echo")
+        self.a.stream_sink = Mock()
+        with self.assertRaises(ValueError):
+            self.a.call_model("test")
+        self.a.stream_sink.end.assert_called_once()
+
     def test_provider_and_frontend(self):
         self.enable()
         self.a.switch_model(api="echo")

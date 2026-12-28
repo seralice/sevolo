@@ -84,6 +84,16 @@ def _metadata(raw):
 
 
 def check_graph(wheels):
+    markers = {"extra": ""}
+    python = ".".join(map(str, sys.version_info[:3]))
+    if os.getenv("SEVOLO_SANDBOX") == "docker":
+        from sevolo.docker_worker import PYTHON_VERSION
+
+        python = PYTHON_VERSION
+        markers.update(python_version=python.rsplit(".", 1)[0], python_full_version=python,
+                       implementation_name="cpython", implementation_version=python,
+                       platform_python_implementation="CPython", os_name="posix",
+                       sys_platform="linux", platform_system="Linux")
     versions = {}
     pending = []
     for filename, raw in wheels:
@@ -92,13 +102,13 @@ def check_graph(wheels):
         if canonicalize_name(metadata["Name"]) != name or Version(metadata["Version"]) != version:
             raise ValueError("wheel 与锁定名称或版本不匹配")
         if metadata["Requires-Python"] and not SpecifierSet(metadata["Requires-Python"]).contains(
-            ".".join(map(str, sys.version_info[:3]))
+            python
         ):
             raise ValueError("当前 Python 版本不满足 " + filename)
         versions[name] = version
         for dep in metadata.get_all("Requires-Dist", []):
             requirement = Requirement(dep)
-            if not requirement.marker or requirement.marker.evaluate({"extra": ""}):
+            if not requirement.marker or requirement.marker.evaluate(markers):
                 pending.append(requirement)
     for req in pending:
         version = versions.get(canonicalize_name(req.name))

@@ -1,4 +1,4 @@
-"""Immutable GitHub downloads and user-owned activation records. Never import downloaded code here."""
+"""Immutable package copies and user-owned activation records. Never import downloaded code here."""
 
 import base64
 import hashlib
@@ -58,12 +58,15 @@ def installed():
             folder = meta.parent
             info = json.loads(meta.read_bytes())
             pkg = LocalPackage.read(folder)
+            if info.get("local"):
+                valid = Path(info["repo"]).is_absolute() and info["commit"] == pkg.digest
+            else:
+                valid = SHA.fullmatch(info["commit"]) and GITHUB.fullmatch("github:" + info["repo"])
             if (
                 folder.parent.name != info["commit"]
-                or not SHA.fullmatch(info["commit"])
+                or not valid
                 or pkg.digest != info["digest"]
                 or folder.parent.is_symlink()
-                or not GITHUB.fullmatch("github:" + info["repo"])
             ):
                 raise ValueError("来源或内容不匹配")
             yield pkg, info
@@ -75,9 +78,18 @@ def installed():
 
 def install(source, *, expected=None):
     """Resolve a public ref once. No checkout, dependency installation or setup execution."""
-    from sevolo.packages import BUILTINS
-
     match = GITHUB.fullmatch(source)
+    if not match and Path(source).expanduser().is_dir():
+        root = Path(source).expanduser().resolve()
+        if root.parent in (p.resolve() for p in config.search_dirs(Path.cwd(), "packages")):
+            raise ValueError("该目录已自动发现，请用 sevolo list 查看指纹")
+        manifest = bundle.read_file(root, "sevolo.json")
+        data = bundle.manifest(manifest)
+        if data["name"] != root.name:
+            raise ValueError("包名须匹配目录")
+        return _publish(
+            data, manifest, lambda item: bundle.read_file(root, item), str(root), None, None, expected
+        )
     if not match:
         raise ValueError("用法：github:作者/仓库[@标签、分支或提交]")
     repo, ref = match.groups()
@@ -94,10 +106,18 @@ def install(source, *, expected=None):
         raise ValueError("GitHub 提交不匹配")
     manifest = _fetch_file(base, sha, prefix + "sevolo.json")
     data = bundle.manifest(manifest)
+    return _publish(
+        data, manifest, lambda item: _fetch_file(base, sha, prefix + item), repo, ref, sha, expected
+    )
+
+
+def _publish(data, manifest, read, repo, ref, sha, expected):
+    from sevolo.packages import BUILTINS
+
     name = data["name"]
     if not NAME.fullmatch(name) or name in BUILTINS or (expected and expected != name):
         raise ValueError("包名无效、已保留或与原版本不同")
-    files = bundle.collect(data, manifest, lambda item: _fetch_file(base, sha, prefix + item))
+    files = bundle.collect(data, manifest, read)
     if data["api"] == 1:
         compile(files[0][1], "plugin.py", "exec")
     root = config.HOME_DIR / "installed"
@@ -111,14 +131,19 @@ def install(source, *, expected=None):
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(content)
         pkg = LocalPackage.read(path)
+        local = sha is None
         for existing, info in installed():
             if existing.name != name:
                 continue
-            if info["repo"].lower() != repo.lower():
-                raise ValueError("同名包已绑定其他 GitHub 仓库")
+            same = info["repo"] == repo if local else info["repo"].lower() == repo.lower()
+            if not same or info.get("local", False) != local:
+                raise ValueError("同名包已绑定其他来源")
             if existing.digest == pkg.digest:
                 return existing
+        sha = sha or pkg.digest
         info = dict(repo=repo, ref=ref, commit=sha, digest=pkg.digest)
+        if local:
+            info["local"] = True
         destination = root / sha
         if destination.is_symlink() or (destination / name).exists():
             raise ValueError("本地提交目录已存在且内容不匹配")
@@ -131,8 +156,12 @@ def install(source, *, expected=None):
 def update(name, ref=None):
     versions = [(pkg, info) for pkg, info in installed() if pkg.name == name]
     if not versions:
-        raise ValueError("没有已安装的 GitHub 版本")
+        raise ValueError("没有已安装的版本")
     repo = versions[0][1]["repo"]
+    if versions[0][1].get("local"):
+        if ref:
+            raise ValueError("本地目录更新不接受 GitHub ref")
+        return install(repo, expected=name)
     return install(f"github:{repo}@{ref or 'HEAD'}", expected=name)
 
 
@@ -183,15 +212,19 @@ def write_record(target, state):
         Path(tmp).unlink(missing_ok=True)
 
 
-def pin(cwd, pkg, ctx):
-    from sevolo.packages import BUILTINS
-
+def package_scope(cwd, pkg):
     global_dirs = [config.HOME_DIR / "packages", config.HOME_DIR / "installed"]
-    scope = (
+    return (
         "global"
         if any(pkg.path.absolute().is_relative_to(p.absolute()) for p in global_dirs)
         else _scope(cwd)
     )
+
+
+def pin(cwd, pkg, ctx):
+    from sevolo.packages import BUILTINS
+
+    scope = package_scope(cwd, pkg)
     active = records(cwd)
     old_scope, previous = active.get(pkg.name, (scope, {}))
     if old_scope != scope:

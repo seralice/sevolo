@@ -1,5 +1,6 @@
 """Standalone sandbox entry point. Only standard library imports before confinement."""
 
+from types import GeneratorType
 import ctypes
 import errno
 import importlib
@@ -92,7 +93,7 @@ class Context:
 def send(packet):
     data = memoryview(json.dumps(packet, allow_nan=False).encode() + b"\n")
     while data:
-        data = data[os.write(0, data) :]
+        data = data[os.write(1, data) :]
 
 
 def main():
@@ -114,6 +115,16 @@ def main():
             ]
         else:
             reply = ctx.handlers[request["op"], request["name"]](request["args"])
+        if request["op"] == "provider" and isinstance(reply, GeneratorType):
+            while True:
+                try:
+                    delta = next(reply)
+                except StopIteration as done:
+                    reply = {} if done.value is None else done.value
+                    break
+                send({"delta": delta})
+                if json.loads(sys.stdin.buffer.readline()) != {"ack": True}:
+                    raise ValueError
         send({"result": reply})
     except BaseException:
         send({"error": True})

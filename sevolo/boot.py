@@ -33,13 +33,19 @@ def main():
         return
     if args in (["--help"], ["-h"]):
         print("用法：sevolo [--swarm] [任务] | init | doctor | plugin --help | --version | --self-check [--live] | --verify-self")
+        print("管理：sevolo install | update | list | inspect | enable | call | config | sandbox，详见 plugin --help")
+        print("自动化：sevolo --help --json。任务以命令名开头时用 sevolo -- 任务。")
         print("恢复：sevolo --rollback [快照 ID] | --no-recover")
         print("交互模式输入 /help 查看命令。--live 会调用真实模型，可能计费。")
         return
 
-    if args[:1] == ["plugin"]:
-        from sevolo import plugin_cli
-        raise SystemExit(plugin_cli.main(args[1:]))
+    if args and args[0] != "--" and ("--json" in args or args[0] in (
+        "plugin", "plugins", "list", "versions", "install", "update", "inspect", "enable",
+        "disable", "grant", "revoke", "deps", "rollback", "remove", "config", "tools", "call",
+        "sandbox", "--json", "--help", "-h",
+    )):
+        from sevolo import management
+        raise SystemExit(management.main(args))
 
     if args[:1] in (["init"], ["doctor"]):
         if len(args) != 1:
@@ -66,7 +72,7 @@ def main():
         print(detail)
         raise SystemExit(0 if ok else 1)
 
-    if "--rollback" in args:
+    if args[:1] != ["--"] and "--rollback" in args:
         index = args.index("--rollback")
         target = args[index + 1] if len(args) > index + 1 else None
         if not target:

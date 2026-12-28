@@ -31,8 +31,16 @@ class Provider:
         self.model = model
 
     def complete(self, system, messages, tools, allow_tools=True):
+        return self._turn(system, messages, tools, allow_tools, None)
+
+    def stream(self, system, messages, tools, allow_tools, sink):
+        return self._turn(system, messages, tools, allow_tools, sink)
+
+    def _turn(self, system, messages, tools, allow_tools, sink):
         f = self.factory
         broker = Broker(f.agent, f.package, "provider")
+        broker.sink = sink
+        broker.parts = []
         enabled = allow_tools and "agent-tools" in granted(f.agent.cwd, f.package)
         request = dict(
             model=self.model,
@@ -44,7 +52,14 @@ class Provider:
         broker.turn = {k: v for k, v in request.items() if k != "model"}
         try:
             reply = invoke(f.package, f.wheels, "provider", f.name, request, broker=broker)
-            return self._parse(reply, broker, enabled, tools)
+            message = self._parse(reply, broker, enabled, tools)
+            if broker.parts:
+                if message["text"]:
+                    raise ValueError("流式协议不可重复返回正文")
+                message["text"] = "".join(broker.parts)
+            elif sink is not None and message["text"]:
+                sink.text(message["text"])
+            return message
         except BaseException:
             # A paid response can precede a malformed plugin response. Successful turns
             # are accounted by Agent.call_model, which will not run on this path.

@@ -42,6 +42,13 @@ def resolve_config(saved):
             config[key] = os.getenv(f"SEVOLO_{key.upper()}")
     if os.getenv("SEVOLO_UI"):
         config["ui"] = os.environ["SEVOLO_UI"]
+    if os.getenv("SEVOLO_SAFE_MODE"):
+        flag = os.environ["SEVOLO_SAFE_MODE"].lower()
+        if flag not in ("1", "0", "true", "false"):
+            raise ConfigError("SEVOLO_SAFE_MODE 须为 1 或 0")
+        config["safe_mode"] = flag in ("1", "true")
+    if type(config.get("safe_mode", False)) is not bool:
+        raise ConfigError("safe_mode 须为布尔值")
     return config
 
 

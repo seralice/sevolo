@@ -6,6 +6,7 @@ ROOT = Path(__file__).resolve().parent / "knowledge"
 GUIDES = {
     "architecture": "Locate the responsible module and its boundaries.",
     "tool-development": "Create local plugins, scripts, hooks and skills.",
+    "management": "Configure Sevolo and use plugins through the JSON CLI.",
     "sandbox": "Use isolated providers, UI events and scoped permissions.",
     "bundles": "Build sandboxed multi-file plugins with locked dependencies.",
     "plugins": "Register providers and frontends, manage approved versions.",

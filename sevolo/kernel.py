@@ -387,6 +387,9 @@ class Kernel:
     def _activate(self, pkg, persist):
         from sevolo import plugin_store as store
 
+        if pkg.api == 1 and self.agent.config.get("safe_mode"):
+            raise PermissionError("安全模式禁止加载主进程插件")
+
         def pin(ctx):
             store.pin(self.agent.cwd, pkg, ctx)
 
@@ -427,6 +430,8 @@ class Kernel:
                 (pkg for pkg in catalog.get(name, ()) if store.matches(pkg, state.get("current"))), None
             )
             if choice:
+                if choice.api == 1 and self.agent.config.get("safe_mode"):
+                    continue
                 pending[name] = choice
             else:
                 ui.error(f"插件 {name} 缺失或指纹变化，已跳过，请重新审查")
@@ -460,7 +465,8 @@ class Kernel:
         """Stage register(agent) callbacks separately, including partial failures."""
         current = {}
         loaded = [("内置", Path(m.__file__)) for m in (permission_gate, output_limit)]
-        for level, directory in self._directories("extensions"):
+        directories = () if self.agent.config.get("safe_mode") else self._directories("extensions")
+        for level, directory in directories:
             for path in sorted(directory.glob("*.py")):
                 handlers = self.agent.handlers
                 self.agent.handlers = defaultdict(list)

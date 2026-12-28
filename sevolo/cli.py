@@ -48,6 +48,8 @@ def main():
     swarm_enabled = args[:1] == ["--swarm"]
     if swarm_enabled:
         args = args[1:]
+    if args[:1] == ["--"]:
+        args = args[1:]
     try:
         config = load_config()
     except ConfigError as exc:
@@ -87,7 +89,8 @@ def main():
 
 def run_session(agent, config, args):
     reserved = {name for ctx in agent.kernel.plugins.values() for name in ctx.tools}
-    agent.mcp.load_from_config(config.get("mcp_servers", {}), reserved_names=reserved)
+    if not config.get("safe_mode"):
+        agent.mcp.load_from_config(config.get("mcp_servers", {}), reserved_names=reserved)
     agent.load_extensions()
     agent.emit("session_start")
 
