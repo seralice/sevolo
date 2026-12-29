@@ -11,4 +11,4 @@ Sevolo 由 DevAgent 更名而来，保留 Bash 工具、MCP 客户端和三种�
 - 新增 `sevolo --version` 和 `sevolo --help`，无需模型配置即可使用。
 - 需要 Python 3.10+ 和 Bash。Windows 用户请安装 Git Bash。
 
-发布后可用 `uv tool install sevolo` 安装，运行 `sevolo --self-check` 检查启动与 Bash 调用。旧用户请按 [迁移说明](https://github.com/seralice/sevolo#从-devagent-迁移) 迁移配置，保留旧快照在原目录。
+发布后可用 `uv tool install sevolo` 安装，运行 `sevolo --self-check` 检查启动与 Bash 调用。旧用户请按 [迁移说明](docs/configuration.md#从-devagent-迁移) 迁移配置，保留旧快照在原目录。

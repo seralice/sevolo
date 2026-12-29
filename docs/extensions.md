@@ -1,6 +1,6 @@
 # 扩展与工具开发指南
 
-本文面向为 Sevolo（`main` 分支）编写本地扩展、脚本工具、Skills 或配置 MCP 的开发者。
+本文面向为 Sevolo 编写本地扩展、脚本工具、Skills 或配置 MCP 的开发者。
 
 ## 两级目录约定
 
@@ -12,7 +12,7 @@ Sevolo 沿用 Pi 的全局与项目两级目录设计（见 `sevolo/config.py`�
 | 生命周期扩展 | `~/.sevolo/extensions/*.py` | `.sevolo/extensions/*.py` | 先加载全局，再加载项目，钩子按顺序链式调用 |
 | Skills 技能 | `~/.sevolo/skills/<名字>/SKILL.md` | `.sevolo/skills/<名字>/SKILL.md` | 同名时项目 Skill 生效 |
 
-> **安全注意（`main` 分支行为）**：`main` 分支上的扩展是普通的 Python 文件，发现即通过 `importlib` 执行并调用 `register(agent)`，**拥有当前用户的全部权限**。项目目录下的 `.sevolo/extensions/*.py` 会在每个任务开始时自动加载，没有哈希审核或沙箱隔离。请只在你信任的项目目录中运行 Sevolo。若不想加载自定义扩展，可在启动前检查并清空 `.sevolo/extensions/`。
+> **安全提示** 扩展是普通的 Python 文件，发现即通过 `importlib` 执行并调用 `register(agent)`，**拥有当前用户的全部权限**。项目目录下的 `.sevolo/extensions/*.py` 会在每个任务开始时自动加载，没有哈希审核或沙箱隔离。请只在你信任的项目目录中运行 Sevolo。若不想加载自定义扩展，可在启动前检查并清空 `.sevolo/extensions/`。
 
 ## 自研脚本工具（tools/）
 
