@@ -3,7 +3,6 @@ import getpass
 import importlib.util
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -182,13 +181,13 @@ def doctor():
     for name in ("openai", "anthropic", "prompt_toolkit", "rich", "packaging", "filelock"):
         check(f"依赖 {name}", importlib.util.find_spec(name) is not None)
     try:
-        from sevolo.bash import find_bash
-        bash = shutil.which(find_bash())
-        result = subprocess.run([bash, "-c", "printf sevolo"], capture_output=True, timeout=5) if bash else None
-        bash_ok = result is not None and result.returncode == 0 and result.stdout == b"sevolo"
+        from sevolo import bash
+        command = "[Console]::Write('sevolo')" if bash.POWERSHELL else "printf sevolo"
+        result = subprocess.run(bash.argv(command), capture_output=True, timeout=10)
+        bash_ok = result.returncode == 0 and result.stdout == b"sevolo"
     except (SystemExit, OSError, ValueError, subprocess.TimeoutExpired):
         bash_ok = False
-    check("Bash 可用（Windows 需 Git Bash，可设置 SEVOLO_BASH）", bash_ok)
+    check(f"命令执行器 {bash.SHELL_NAME} · {bash.BASH}" if bash_ok else "命令执行器不可用（Windows 需 Git Bash 或 pwsh）", bash_ok)
     try:
         effective = config.load_config()
     except config.ConfigError as exc:

@@ -289,7 +289,31 @@ Ctrl+C 通过向工作线程注入 `KeyboardInterrupt` 实现，但线程阻塞�
 
 ## 安装与运行
 
-需要 Python 3.10+ 和 Bash。Windows 上请安装 Git Bash。
+需要 Python 3.10+。Linux 和 macOS 需要 Bash，Windows 可使用 Git Bash 或 PowerShell 7。
+
+### Windows 下的命令执行
+
+在 PowerShell 7 中输入 `sevolo` 即可启动。AI 使用的 `bash` 工具优先选择 Git for Windows 自带的 Git Bash，未找到时使用 `pwsh.exe`。不调用 System32 下的 WSL 启动器。用 `sevolo doctor` 核对实际路径。已设置的 `SEVOLO_BASH` 优先级最高，指定路径不可用时请在 pwsh 里用 `Remove-Item Env:SEVOLO_BASH` 恢复自动选择。
+
+工具名称保持 `bash`，系统提示、工具说明、内置手册和自检会采用实际执行器的语法。选定执行器后，命令出错不会切到另一种 Shell 重试。pwsh 使用无配置文件、非交互模式。计划模式和限定写入范围的子任务只允许一小组单条只读命令。已有 Bash 脚本仍依赖 Bash。Windows 上的 API 2 沙箱另需本地 Linux 容器引擎，按上方说明提前拉取镜像，用 `$env:SEVOLO_SANDBOX = 'docker'` 选择。项目文件授权能力以 `sevolo sandbox --json` 的 `project_files` 为准。
+
+### 任务状态与运行记录
+
+每次执行都会分配任务 ID，Swarm 子任务另外记录父 ID。交互里用 `/tasks`、`/events`、`/stats` 查看当前会话。也能在另一个终端里查询，无需模型密钥。
+
+```powershell
+sevolo tasks
+sevolo stats --json
+$run = (sevolo tasks --json | ConvertFrom-Json).result
+$task = ($run.tasks | Where-Object { !$_.parent_id } | Select-Object -First 1).task_id
+sevolo events --session $run.session_id --task $task --limit 50 --json
+```
+
+独立命令默认选择当前目录最近有运行记录的会话。可加 `--session 会话ID`。用 `--task 任务ID` 查询任务及其子任务，支持至少四位的唯一前缀。事件页用 `next_after` 配合下一次的 `--after`，每页上限 500 项。
+
+- 状态涵盖等待、运行、成功、达到轮次上限、失败、取消、异常中断。自举检查失败会计入失败。检测到进程退出且任务锁已释放时，查询会补记中断，耗时计算到最后一条事件。用 `/resume` 恢复对话，缺失的工具结果标为未知，不自动重放命令。
+- `stats` 分别统计主任务和子任务 Token、派发、汇报、工具失败、权限拦截、模型及工具累计耗时。输入已含缓存部分。并行耗时可能重叠，请用任务的 `duration_ms` 查看实际历时。运行记录不覆盖后台标题生成、SDK 内部重试或外部计费。
+- 本地 SQLite 记录保存在 `~/.sevolo/sessions/<会话ID>/runtime.sqlite3`，随会话保留。只存结构化事件，不复制指令、参数、输出、原始异常或凭证。原有会话消息仍保存在 `messages.json`。旧会话不补算历史用量。无会话对象时仅保留最近 256 条内存事件。
 
 ### 安装命令行工具
 

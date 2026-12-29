@@ -55,6 +55,7 @@ class Subagent:
         self.kill_event = threading.Event()
         self.done = threading.Event()
         self.thread = None
+        self.task = None
         self.agent = None          # 子 Agent 实例，run 之前是 None
 
     def set_step(self, step):
@@ -154,14 +155,23 @@ class Manager:
         run 里抛出的 KeyboardInterrupt 一律记成"已终止"，其他异常记成"出错"，
         跟主 Agent 的中断处理保持一致，绝不让一个子 Agent 拖垮整次会话。"""
 
+        parent = getattr(self.owner, "current_task", None)
+        if parent is not None:
+            sub.task = self.owner.runtime.queue(self.owner.session, sub.role, parent)
+
         def target():
             try:
                 child = child_factory(sub)
                 sub.agent = child
+                if sub.task:
+                    child.runtime = self.owner.runtime
+                    child.current_task = sub.task
                 if sub.kill_event.is_set():  # 还没开始就被 kill 了
                     raise KeyboardInterrupt
                 if not sub.depends_on:
                     sub.status = RUNNING
+                    if sub.task:
+                        sub.task.start()
                 sub.answer = run(child, sub) or ""
                 if sub.kill_event.is_set():
                     sub.status = KILLED
@@ -176,10 +186,24 @@ class Manager:
                 sub.error = repr(e)
             finally:
                 sub.finished = time.monotonic()
-                sub.done.set()
+                try:
+                    if sub.task:
+                        status = {DONE: "succeeded", "部分完成": "limited", FAILED: "failed",
+                                  KILLED: "cancelled"}.get(sub.status, "interrupted")
+                        sub.task.finish(status)
+                finally:
+                    sub.done.set()
 
         sub.thread = threading.Thread(target=target, daemon=True, name=f"subagent-{sub.name}")
-        sub.thread.start()
+        try:
+            sub.thread.start()
+        except BaseException:
+            sub.status = FAILED
+            sub.finished = time.monotonic()
+            sub.done.set()
+            if sub.task:
+                sub.task.finish("failed")
+            raise
         return sub
 
     # ---------- 查找 ----------
@@ -201,13 +225,18 @@ class Manager:
     def collect_reports(self, batch=None, *, limit=MAX_BOARD_CHARS):
         """把还没交给主 Agent 的已完成汇报取出来并标记已读。只在父 Agent 的步骤边界调用。"""
         with self.lock:
+            delivered = []
             out = []
             for s in (self.items if batch is None else batch):
                 if s.reported or not s.done.is_set():
                     continue
                 s.reported = True
                 out.append(format_report(s, limit))
-            return out
+                if s.task:
+                    delivered.append(s.task)
+        for task in delivered:
+            task.emit("report.delivered")
+        return out
 
     def has_pending(self):
         return any(not s.reported and s.done.is_set() for s in self.items)

@@ -8,10 +8,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from sevolo import cli, handbook, repl, snapshot, ui  # 导入交互入口，捕捉其依赖加载失败
+from sevolo import bash, cli, handbook, repl, snapshot, ui  # 导入交互入口，捕捉其依赖加载失败
 from sevolo.agent import Agent
 
-COMMAND = "cat probe.txt"
+COMMAND = "[Console]::Write((Get-Content -LiteralPath 'probe.txt' -Raw))" if bash.POWERSHELL else "cat probe.txt"
 TASK = f"只调用一次 bash，命令逐字使用 {COMMAND}，然后只回复文件中的字符串，不带退出码或格式。"
 
 
@@ -77,4 +77,5 @@ def run():
         runpy.run_module("sevolo", run_name="__main__")
     if results != ["exit=0\n" + token] or answers != [token]:
         raise SystemExit("未完成 Bash 调用、工具结果回填或最终回答校验")
+    print("SEVOLO_SHELL=" + bash.SHELL_NAME)
     print("SEVOLO_PROBE_OK")

@@ -9,7 +9,10 @@
 2. 用 shlex 按换行和 | |& || && ; & 切成若干段（引号里的 | ; 不会被切开），
    每段的第一条命令都必须在白名单里，白名单命令里会执行外部程序或写文件的参数也要拦。
 """
+import re
 import shlex
+
+from sevolo import bash
 
 # 允许的简单命令（只看每段的第一条命令）
 SIMPLE_COMMANDS = {"ls", "cat", "head", "tail", "grep", "rg", "find", "wc", "pwd"}
@@ -30,6 +33,8 @@ FORBIDDEN_ARGS = {
 
 
 def allowed_summary():
+    if bash.POWERSHELL:
+        return "Get-Location, Get-ChildItem, Get-Content -LiteralPath 'path' -Raw, git status, git diff, git log, git show"
     names = "、".join(sorted(SIMPLE_COMMANDS))
     return f"{names}，以及 {' / '.join('git ' + s for s in sorted(GIT_SUBCOMMANDS))}"
 
@@ -122,8 +127,28 @@ def _check_line(line):
     return None
 
 
+def _powershell_readonly(command):
+    # A separate positive grammar. PowerShell quoting and interpolation differ from shlex.
+    if re.fullmatch(r"(?:pwd|Get-Location|ls|Get-ChildItem|git (?:status|diff|log|show))", command, re.I | re.ASCII):
+        return True
+    if command.startswith("[Console]::Write((Get-Content -LiteralPath ") and command.endswith(" -Raw))"):
+        command = command[len("[Console]::Write(("):-2]
+    match = re.fullmatch(
+        r"(?:Get-Content -LiteralPath|Get-ChildItem -LiteralPath|cat|ls) "
+        r"'((?:[^'\r\n]|'')+)'(?: -Raw)?", command, re.I | re.ASCII
+    )
+    if not match:
+        return False
+    path = match[1].replace("''", "'")
+    return all(ch.isprintable() and ch not in "‘’‚‛`" for ch in path) and ":" not in re.sub(r"^[A-Za-z]:/", "", path)
+
+
 def violation(command):
     """命令能执行返回 None，否则返回拦截原因（作为工具结果交给模型）。"""
+    if bash.POWERSHELL:
+        if _powershell_readonly((command or "").strip()):
+            return None
+        return "当前 PowerShell 只读模式只允许单条命令：" + allowed_summary()
     for line in (command or "").splitlines():
         reason = _check_line(line)
         if reason:
@@ -144,3 +169,11 @@ PROMPT_SECTION = """# 当前是计划模式（只调研，不改文件）
 - 调研尽量做全：读关键文件、看 git 历史和现状、确认调用关系，再下结论。
 - 最后输出一份编号的实施计划：每一步写清改哪个文件、具体改什么、怎么验证；
   后面列出你的假设、风险和需要用户确认的选择。用户执行 /plan off 之后你再动手。"""
+
+
+if bash.POWERSHELL:
+    PROMPT_SECTION = (
+        "Plan mode is read-only. Use read for files. The bash tool accepts only single literal "
+        "PowerShell commands from this list: " + allowed_summary() +
+        ". Do not modify files or run scripts. Return a numbered plan and validation steps."
+    )

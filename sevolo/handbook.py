@@ -6,6 +6,7 @@ ROOT = Path(__file__).resolve().parent / "knowledge"
 GUIDES = {
     "architecture": "Locate the responsible module and its boundaries.",
     "tool-development": "Create local plugins, scripts, hooks and skills.",
+    "runtime": "Inspect task states, Swarm dispatches and usage without calling a model.",
     "management": "Configure Sevolo and use plugins through the JSON CLI.",
     "sandbox": "Use isolated providers, UI events and scoped permissions.",
     "bundles": "Build sandboxed multi-file plugins with locked dependencies.",
@@ -15,9 +16,17 @@ GUIDES = {
 }
 
 
+def _read_command(path):
+    from sevolo import bash
+
+    if bash.POWERSHELL:
+        return "[Console]::Write((Get-Content -LiteralPath '" + path.as_posix().replace("'", "''") + "' -Raw))"
+    return "cat " + shlex.quote(path.as_posix())
+
+
 def index():
     return "\n".join(
-        f"- {name} — {description} Read with bash: cat {shlex.quote((ROOT / (name + '.md')).as_posix())}"
+        f"- {name} — {description} Read with bash: {_read_command(ROOT / (name + '.md'))}"
         for name, description in GUIDES.items()
     )
 

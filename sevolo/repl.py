@@ -652,7 +652,10 @@ class Repl:
                 self.focus = None
                 return True
         elif text.startswith("/"):
-            if self.busy() or self.pending:
+            inspect = isinstance(msg.content, str) and msg.content.strip().partition(" ")[0] in (
+                "/tasks", "/events", "/stats"
+            )
+            if (self.busy() or self.pending) and not inspect:
                 ui.info("任务进行中或队列未清空，保留命令草稿")
                 return True
             if not isinstance(msg.content, str):

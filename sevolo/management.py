@@ -6,9 +6,10 @@ import os
 from pathlib import Path
 import sys
 
-from sevolo import config, plugin_cli, plugin_store as store
+from sevolo import config, plugin_cli, plugin_store as store, runtime_cli
 
 COMMANDS = {
+    **runtime_cli.COMMANDS,
     "list": "[包名]",
     "versions": "[包名]",
     "inspect": "包名@指纹",
@@ -146,9 +147,11 @@ def _run(action, args, machine):
         if not machine:
             print(plugin_cli.USAGE)
             print("亦可省略 plugin。使用 --json 获取结构化结果。")
-            for key in ("inspect", "config", "tools", "call", "sandbox"):
+            for key in (*runtime_cli.COMMANDS, "inspect", "config", "tools", "call", "sandbox"):
                 print(f"  sevolo {key} {COMMANDS[key]}")
         return dict(commands=COMMANDS, config_fields=FIELDS, schema=1)
+    if action in runtime_cli.COMMANDS:
+        return runtime_cli.inspect(action, args, machine=machine)
     if action not in COMMANDS or "--session" in args:
         raise Usage("未知命令或参数，请查看 sevolo plugin --help")
     if action == "config":
@@ -208,6 +211,7 @@ def main(argv):
                 stack.enter_context(contextlib.redirect_stdout(quiet))
                 stack.enter_context(contextlib.redirect_stderr(quiet))
             if action in COMMANDS and action not in (
+                *runtime_cli.COMMANDS,
                 "list",
                 "versions",
                 "tools",

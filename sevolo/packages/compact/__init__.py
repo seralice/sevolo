@@ -94,7 +94,10 @@ def summarize(agent, old):
     # 转成纯文本发过去：原始消息里有 tool_use，不带 tools 参数直接发，Anthropic 会拒绝。
     # 思考内容不参与总结（加密内容 / 签名对总结没用，只会撑大请求）
     text = json.dumps(strip_images(drop_reasoning(old)), ensure_ascii=False)
-    reply = agent.provider.complete("你负责压缩对话记录。", [{"role": "user", "content": SUMMARY_PROMPT + text}], [])
+    from sevolo.runtime import operation
+
+    with operation(getattr(agent, "current_task", None), "model"):
+        reply = agent.provider.complete("你负责压缩对话记录。", [{"role": "user", "content": SUMMARY_PROMPT + text}], [])
     agent.add_usage(reply["usage"])
     return reply["text"]
 

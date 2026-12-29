@@ -196,7 +196,8 @@ def self_check(timeout=30, *, live=False, root=REPO_DIR):
     except Exception as exc:
         return False, type(exc).__name__ if live else str(exc)
     if result.returncode == 0 and result.stdout.rstrip().endswith("SEVOLO_PROBE_OK"):
-        return True, "启动 → " + ("在线模型" if live else "模拟模型") + " → Bash → 结果回填  ✓"
+        shell = "pwsh" if "SEVOLO_SHELL=PowerShell 7 (pwsh)" in result.stdout.splitlines() else "Bash"
+        return True, "启动 → " + ("在线模型" if live else "模拟模型") + f" → {shell} → 结果回填  ✓"
     if live:
         return False, "在线验证失败，检查模型连接、工具调用支持和返回格式。源码未回滚。"
     return False, (result.stdout + result.stderr).strip()[-1600:] or "自检进程异常退出"
@@ -276,7 +277,7 @@ class Guard:
             try:
                 ok, reason = recover(self.before)
                 if ok:
-                    self.ui.info("已恢复任务前源码并重新验证 Bash 调用")
+                    self.ui.info("已恢复任务前源码并重新验证命令执行")
                 else:
                     self.ui.error(reason)
             except Exception as exc:

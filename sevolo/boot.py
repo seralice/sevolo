@@ -26,6 +26,13 @@ def _check():
 
 
 def main():
+    # Keep Chinese CLI output readable through pwsh and Git Bash pipes even on a Windows installation with a legacy code page.
+    if sys.platform == "win32":
+        import os
+        if not os.getenv("PYTHONIOENCODING"):
+            for stream in (sys.stdin, sys.stdout, sys.stderr):
+                if hasattr(stream, "reconfigure") and not stream.isatty():
+                    stream.reconfigure(encoding="utf-8", errors="replace")
     args = sys.argv[1:]
     if args == ["--version"]:
         from sevolo import __version__
@@ -34,6 +41,7 @@ def main():
     if args in (["--help"], ["-h"]):
         print("用法：sevolo [--swarm] [任务] | init | doctor | plugin --help | --version | --self-check [--live] | --verify-self")
         print("管理：sevolo install | update | list | inspect | enable | call | config | sandbox，详见 plugin --help")
+        print("运行记录：sevolo tasks | events | stats，可加 --session 会话ID 或 --task 任务ID")
         print("自动化：sevolo --help --json。任务以命令名开头时用 sevolo -- 任务。")
         print("恢复：sevolo --rollback [快照 ID] | --no-recover")
         print("交互模式输入 /help 查看命令。--live 会调用真实模型，可能计费。")
@@ -42,7 +50,7 @@ def main():
     if args and args[0] != "--" and ("--json" in args or args[0] in (
         "plugin", "plugins", "list", "versions", "install", "update", "inspect", "enable",
         "disable", "grant", "revoke", "deps", "rollback", "remove", "config", "tools", "call",
-        "sandbox", "--json", "--help", "-h",
+        "tasks", "events", "stats", "sandbox", "--json", "--help", "-h",
     )):
         from sevolo import management
         raise SystemExit(management.main(args))
@@ -87,7 +95,7 @@ def main():
 
     ok, detail = _check()
     if not ok:
-        _log("[启动自检失败] 启动或 Bash 往返失败：")
+        _log("[启动自检失败] 启动或命令执行失败：")
         for line in detail.splitlines()[-12:]:
             _log("  " + line)
         last = snapshot.last_good()

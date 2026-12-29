@@ -314,6 +314,23 @@ class InputTests(unittest.IsolatedAsyncioTestCase):
         await self.until(lambda: self.repl.buffer.text.endswith("看看"))
         self.assertEqual(self.repl.editor.message(self.repl.buffer.text).content, msg)
 
+    async def test_inspect_while_busy_keeps_other_commands_queued(self):
+        def wait(system):
+            self.release.wait(5)
+            return dict(role="assistant", text="done", tool_calls=[])
+
+        self.agent.call_model = wait
+        self.pipe.send_text("处理中\r")
+        await self.until(lambda: self.agent.messages and self.repl.busy())
+        with patch("sevolo.runtime_cli.inspect") as inspect:
+            self.pipe.send_text("/tasks\r/events\r/stats\r/new\r")
+            await self.until(lambda: self.repl.buffer.text == "/new")
+            self.assertEqual([call.args[0] for call in inspect.call_args_list], ["tasks","events","stats"])
+            self.assertTrue(self.repl.busy())
+            self.assertFalse(self.repl.pending)
+        self.release.set()
+        await self.until(lambda: not self.repl.busy())
+
     async def test_rewind_busy(self):
         def wait(system):
             while not self.release.wait(.03):

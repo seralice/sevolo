@@ -9,7 +9,7 @@ from importlib import metadata
 from pathlib import Path
 
 from sevolo import handbook, memory
-from sevolo.bash import BASH
+from sevolo import bash
 from sevolo.config import HOME_DIR, search_dirs
 from sevolo.toolbox import directories, scripts
 from sevolo.skills import format_skills
@@ -50,19 +50,25 @@ def runtime(cwd, agent):
     branch = getattr(getattr(agent, "repl", None), "branch", "") or "unknown"
     snapshot = {True: "created", False: "failed", None: "not confirmed"}.get(getattr(agent, "snapshot_ready", None))
     source = "source tree" if checkout else "installed package or unverified source tree"
+    syntax = ("The bash tool runs PowerShell 7. Use PowerShell syntax, single-quoted paths and & before a quoted executable. Use Get-Content and Get-ChildItem. Bash scripts require a separate Bash installation."
+              if bash.POWERSHELL else "Use Bash syntax and quote paths.")
+    python = Path(sys.executable).as_posix()
+    quoted_python = "& '" + python.replace("'", "''") + "'" if bash.POWERSHELL else shlex.quote(python)
     return f"""# Runtime
-- Date {date.today()} | {platform.system()} {platform.release()} | Bash {BASH}
+- Date {date.today()} | {platform.system()} {platform.release()} | {bash.SHELL_NAME} {bash.BASH}
 - User workspace {cwd.as_posix()} | workspace branch {branch} (last observed)
 - Active Sevolo {release} | {source} | package {PACKAGE.as_posix()}
-- Python {shlex.quote(Path(sys.executable).as_posix())} | configuration {HOME_DIR.as_posix()}
+- Python {quoted_python} | configuration {HOME_DIR.as_posix()}
 - Active package task snapshot {snapshot}
 - Mode {mode} | role {"worker" if getattr(agent, "is_worker", False) else "main"}
-Use Bash syntax and quote paths. Confirm the target branch with git status before editing."""
+{syntax} Confirm the target branch with git status before editing."""
 
 
 def search_hint():
     if shutil.which("rg"):
         return "Use rg -n for symbols and rg --files for paths."
+    if bash.POWERSHELL:
+        return "Use Select-String and Get-ChildItem for search in Build mode."
     return "Prefer git grep -n and git ls-files in Git repositories, otherwise grep -rn and find."
 
 
@@ -84,11 +90,11 @@ Use the available tools and respect mode restrictions. For source changes:
 4. Use write for new files or full rewrites after reading every line. Reserve shell scripts for computed transformations or unsupported files.
 For reusable work, read tool-development before creating scripts, skills or hooks. Portable scripts default to {tools_global}. Project-bound or uncertain scripts belong in {tools_project}. Ask before promoting existing tools.
 Use skills for repeatable procedures. For new model tools, commands and hooks, read tool-development and create a local package for user review. Never enable it yourself. Legacy project extensions auto-run in {ext_project}. Global extensions in {ext_global} affect every project.
-Existing scripts (invoke with bash and the quoted path):
+Existing scripts (check interpreter availability first):
 {list_tools(cwd)}""",
         """# Self-development
 The user's workspace and the running Sevolo package can be different. Do not modify yourself unless requested. Prefer an extension when it meets the goal.
-Before editing Sevolo, read self-development, architecture and verification using the Bash commands below, one guide per call. Verify the intended checkout, branch, dirty files, baseline and recovery path. Stop if the target is ambiguous.
+Before editing Sevolo, read self-development, architecture and verification using the guide commands below, one guide per call. Verify the intended checkout, branch, dirty files, baseline and recovery path. Stop if the target is ambiguous.
 Add regression coverage. Use the runtime interpreter from the target checkout for -m sevolo --self-check and -m sevolo --verify-self. Inspect the diff. Never bypass a check, edit a stored snapshot or claim success based on the running process. Use --live only with explicit permission. Report failed checks and restart requirements.""",
         "# Developer guides (index only, read on demand)\n" + handbook.index(),
     ]

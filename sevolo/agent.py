@@ -17,7 +17,7 @@ from collections import defaultdict
 from contextlib import nullcontext
 from pathlib import Path
 
-from sevolo import file_tools, plan, scopes, ui
+from sevolo import file_tools, plan, runtime, scopes, ui
 from sevolo.subagents import Manager
 from sevolo.bash import run_bash
 from sevolo.extensions.output_limit import truncate
@@ -123,6 +123,8 @@ class Agent:
         self.trace_sink = None    # 子 Agent 的界面回调：(kind, text) -> None
         self.step_sink = None     # 子 Agent 每进入一步的回调：(step) -> None
         self.stream_sink = None   # 流式输出回调对象（见 ui.Stream），无人值守 / 子 Agent 时为 None
+        self.runtime = runtime.Runtime()
+        self.current_task = None
         self.session = None              # session.Session；None 表示不落盘（测试、子 Agent）
         self._session_error = False
         self.last_streamed = False       # 这一步调用模型时是否流式输出（决定最后要不要再渲染一遍回答）
@@ -198,6 +200,8 @@ class Agent:
             self.session.save(self.messages, self.usage, self.context_tokens,
                               self.config["api"], self.config["model"])
         except Exception as e:
+            if self.current_task:
+                self.current_task.emit("session.failed")
             if not self._session_error:
                 self._session_error = True
                 ui.error(f"[会话保存失败，后续不再提示] {e!r}")
@@ -217,6 +221,9 @@ class Agent:
                 self.switch_model(api=meta.get("api") or None, model=meta.get("model") or None)
             except ValueError:
                 pass  # 会话里记的协议已经不支持了，保持当前配置
+
+        # A process may have stopped between an assistant tool batch and a saved result.
+        self.close_dangling_calls(only_if_missing=True)
 
     def collect_reports(self):
         """把后台子 Agent 的汇报作为 user 消息插进对话。只在步骤边界调用，避免打断工具批次。"""
@@ -254,6 +261,8 @@ class Agent:
     def add_usage(self, usage):
         for k in usage:
             self.usage[k] += usage[k]
+        if self.current_task:
+            self.current_task.emit("usage", **{key: usage.get(key, 0) for key in runtime.TOKENS})
 
     def check_cancel(self):
         """主 Agent 按了 Ctrl+C 之后，子 Agent 在每个新步骤开始前看到就停，别再发请求、别再执行命令。"""
@@ -286,6 +295,10 @@ class Agent:
         return (chr(10) * 2).join([system, *sections]) if sections else system
 
     def call_model(self, system, allow_tools=True):
+        with runtime.operation(self.current_task, "model"):
+            return self._call_model(system, allow_tools)
+
+    def _call_model(self, system, allow_tools):
         tools = self.tool_specs()
         messages = self.emit("request_history", self.messages)
         if allow_tools:
@@ -344,6 +357,10 @@ class Agent:
         return result
 
     def run_task(self, task=None):
+        with runtime.task_scope(self, task):
+            return self._execute_task(task)
+
+    def _execute_task(self, task):
         self.limited = False
         try:
             return self._run_task(task)
@@ -381,6 +398,8 @@ class Agent:
         for step in itertools.count() if self.max_steps is None else range(self.max_steps):
             self.check_cancel()  # 主 Agent 被父会话中断后，子 Agent 不再开始新的一步
             self.current_step = step + 1
+            self.current_task.step = self.current_step
+            self.current_task.emit("turn.started")
             if self.step_sink:
                 self.step_sink(self.current_step)
             self.collect_reports()  # 后台子 Agent 的汇报作为 user 消息插进来（只在步骤边界，不打断工具批次）
@@ -409,11 +428,19 @@ class Agent:
                 # tool_result 钩子也放在 try 里：扩展处理结果时抛异常，同样回填给模型，不让整个任务崩掉
                 raw_output = ""
                 try:
-                    if self.cancel_event is not None and self.cancel_event.is_set():
-                        raw_output = output = "（子任务已终止，未执行）"
-                    else:
-                        raw_output = output = self.dispatch(call)
-                    output = self.emit("tool_result", output, call=call)
+                    known = name in self.mcp.tool_map or any(name in ctx.tools for ctx in self.kernel.plugins.values())
+                    tool = name if known and re.fullmatch(r"[a-zA-Z0-9_.-]{1,64}", name) else "unknown"
+                    with runtime.operation(self.current_task, "tool", tool) as event:
+                        if self.cancel_event is not None and self.cancel_event.is_set():
+                            raw_output = output = "（子任务已终止，未执行）"
+                            event["status"] = "cancelled"
+                        else:
+                            raw_output = output = self.dispatch(call)
+                            if output.startswith("已被拦截:"):
+                                event["status"] = "denied"
+                            elif output.startswith("未知工具:") or (name == "bash" and output.partition("\n")[0] != "exit=0"):
+                                event["status"] = "failed"
+                        output = self.emit("tool_result", output, call=call)
                 except Exception as e:
                     output = f"工具:{name},执行出错:{e!r},检查参数后重试!"
                 except BaseException:
@@ -435,7 +462,7 @@ class Agent:
                     else:
                         ui.output(output, self.label)
                 self.messages.append({"role": "tool", "tool_call_id": call["id"], "content": output})
-            self.save_session()  # 一步的工具结果都写完了再存，减少写盘次数
+                self.save_session()  # 保存每项结果，恢复时只为未落盘的调用补占位
 
         if answer is None:
             self.check_cancel()
@@ -473,13 +500,20 @@ class Agent:
         lines.append("可以回复“继续”让它接着做，或者换个说法重新描述任务。")
         return "\n".join(lines)
 
-    def close_dangling_calls(self):
+    def close_dangling_calls(self, *, only_if_missing=False):
         """任务被 Ctrl+C 或报错打断时，给还没有结果的工具调用补一个结果，否则下一次请求会因为调用和结果对不上被拒绝。"""
-        last = next((m for m in reversed(self.messages) if m["role"] == "assistant"), None)
-        if not last:
-            return
-        done = {m["tool_call_id"] for m in self.messages if m["role"] == "tool"}
-        for call in last["tool_calls"]:
-            if call["id"] not in done:
-                self.messages.append({"role": "tool", "tool_call_id": call["id"], "content": "（被用户中断，未执行）"})
-        self.save_session()
+        # Call IDs can repeat across turns. Only inspect the unfinished trailing batch.
+        before = len(self.messages)
+        index = before - 1
+        done = set()
+        while index >= 0 and self.messages[index]["role"] == "tool":
+            done.add(self.messages[index]["tool_call_id"])
+            index -= 1
+        if index >= 0 and self.messages[index]["role"] == "assistant":
+            for call in self.messages[index].get("tool_calls", []):
+                if call["id"] not in done:
+                    self.messages.append({"role": "tool", "tool_call_id": call["id"],
+                                          "content": "（任务中断，执行结果未知，请核实后再决定是否重试）"})
+                    done.add(call["id"])
+        if not only_if_missing or len(self.messages) != before:
+            self.save_session()

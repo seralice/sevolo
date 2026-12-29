@@ -1,6 +1,6 @@
 """斜杠命令：以 / 开头的输入不发给模型，由这里处理。每个命令是一个函数 fn(agent, arg)，arg 是命令后面的文字。"""
 from sevolo import session as session_store
-from sevolo import handbook, memory as memory, snapshot, toolbox, ui
+from sevolo import handbook, memory as memory, runtime_cli, snapshot, toolbox, ui
 from sevolo.packages.memory.commands import cmd_memory  # compatibility
 from sevolo.packages.swarm.commands import COMMANDS as _swarm_commands
 from sevolo.providers import EFFORTS, PROVIDERS
@@ -285,6 +285,9 @@ COMMANDS = {
     "/model": (cmd_model, "查看或切换模型，例：/model gpt-4o"),
     "/api": (cmd_api, "查看或切换已启用的协议，例：/api chat"),
     "/effort": (cmd_effort, "思考强度：none / low / medium / high / xhigh / max / default"),
+    "/tasks": (runtime_cli.command("tasks"), "查看任务、子任务和状态"),
+    "/events": (runtime_cli.command("events"), "查看运行事件，可加 --task 任务ID 或 --after 序号"),
+    "/stats": (runtime_cli.command("stats"), "统计调用、Token 和耗时，可加 --task 任务ID"),
     "/usage": (cmd_usage, "查看本次会话的 token 和缓存统计"),
     "/new": (cmd_new, "新开一个会话，旧会话保留可用 /resume 找回"),
     "/session": (cmd_session, "当前会话的 id、路径和消息数"),

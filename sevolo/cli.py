@@ -4,7 +4,7 @@ import time
 from pathlib import Path
 
 from sevolo import session as session_store
-from sevolo import snapshot, ui
+from sevolo import runtime, snapshot, ui
 from sevolo.agent import MAX_STEPS, Agent
 from sevolo.commands import run_command
 from sevolo.providers import PROVIDERS
@@ -15,6 +15,11 @@ GUARD = None  # main() 里建：任务前拍快照，任务后自检，改坏了
 
 def run_one(agent, task):
     """跑一个任务。task 为 None 表示只投递后台子 Agent 的汇报（见 repl.start_task 的自动续轮）。"""
+    with runtime.task_scope(agent, task) as current:
+        return _run_one(agent, task, current)
+
+
+def _run_one(agent, task, current):
     ok = False
     if task is not None:
         agent.pending_lesson = None
@@ -22,21 +27,26 @@ def run_one(agent, task):
     if GUARD is not None:
         GUARD.task_started()
         agent.snapshot_ready = bool(GUARD.before)
+        current.emit("snapshot.created" if agent.snapshot_ready else "snapshot.failed")
     try:
         answer = agent.run_task(task)
         if task is not None:
             ui.answer(answer, streamed=agent.last_answer_streamed)
         ok = True
     except KeyboardInterrupt:
+        current.outcome = "cancelled"
         agent.close_dangling_calls()
         ui.error("已中断")
     except Exception as e:
+        current.outcome = "failed"
         agent.close_dangling_calls()
         ui.error(f"出错：{e!r}")
     finally:
         if GUARD is not None:
-            if not GUARD.task_finished():
-                ok = False
+            with runtime.operation(current, "guard") as check:
+                if not GUARD.task_finished():
+                    current.outcome = check["status"] = "failed"
+                    ok = False
     if ok and task is not None:
         agent.emit("task_complete", answer)
     ui.status({key: agent.usage[key] - before[key] for key in before}, time.monotonic() - start, agent.config["model"])
