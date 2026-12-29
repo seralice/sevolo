@@ -90,7 +90,7 @@ text-width/
 3. 审查清单、源码和依赖来源，使用输出里的实际指纹执行 `sevolo plugin deps text-width@指纹`，再运行 `sevolo plugin enable text-width@指纹`。在交互终端输入 `/width 你好`，结果为 `4 列`。
 4. 离线准备依赖可用 `sevolo plugin deps 包名@指纹 本地wheel目录`。交互命令为 `/deps`。没有 Python 依赖时跳过此步骤。
 
-从 GitHub 安装时支持公开仓库的根目录或子目录，格式为 `github:作者/仓库/子目录[@分支、标签或提交]`。`examples/plugins/` 下的示例随当前开发分支提供，合并到默认分支前请显式带上对应分支名，例如 `github:seralice/sevolo/examples/plugins/text-width@refactor/plugin-kernel`；也可以克隆仓库后使用本地路径安装。
+从 GitHub 安装时支持公开仓库的根目录或子目录，格式为 `github:作者/仓库/子目录[@分支、标签或提交]`。安装上面的示例可运行 `sevolo plugin install github:seralice/sevolo/examples/plugins/text-width@preview`。
 
 ### 依赖锁定与资源限制
 

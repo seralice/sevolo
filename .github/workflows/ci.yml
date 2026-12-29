@@ -4,7 +4,7 @@ on:
   workflow_call:
   pull_request:
   push:
-    branches: [main, refactor/plugin-kernel]
+    branches: [main, preview]
 
 permissions:
   contents: read

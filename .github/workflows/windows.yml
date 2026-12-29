@@ -2,7 +2,7 @@ name: Windows runtime
 
 on:
   push:
-    branches: [refactor/plugin-kernel]
+    branches: [preview]
   pull_request:
 
 permissions:
