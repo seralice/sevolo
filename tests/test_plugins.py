@@ -296,6 +296,7 @@ class PluginTests(unittest.TestCase):
 
     def test_mcp_names_do_not_shadow_inactive_swarm_tools(self):
         a = self.agent
+        a.swarm_mode = False
         with patch("sevolo.mcp.McpClient") as client:
             client.return_value.tools = [{"name": "srv__spawn_agent"}, {"name": "spawn_agent"}]
             client.return_value.name = "srv"

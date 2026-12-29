@@ -120,16 +120,25 @@ def cmd_usage(agent, arg):
 
 def cmd_new(agent, arg):
     """新开一个会话，而不是清空内存继续写同一个文件——旧会话要能 /resume 回来。"""
+    from sevolo.subagents import Manager
+    if agent.subagents.active() or agent.pending_reports():
+        raise ValueError("请先处理后台子任务和汇报")
+    agent.session = session_store.create(agent.cwd, agent.config["api"], agent.config["model"])
+    agent.subagents = Manager(agent)
+    agent.evidence.clear()
+    agent.inbox.clear()
+    agent.planning.submitted = False
+    agent.plan_mode = False
     agent.pending_lesson = None
-    agent.messages.clear()
+    agent.messages = []
     if agent.tool_view:
         agent.tool_view.clear()
     agent.context_tokens = 0
     agent.usage = {k: 0 for k in agent.usage}
     agent.files.seen.clear()
-    agent.session = session_store.create(agent.cwd, agent.config["api"], agent.config["model"])
     repl = getattr(agent, "repl", None)
     if repl:
+        repl.focus = None
         repl.show_welcome = True
     else:
         ui.info("已新开会话，原会话仍可用 /resume 找回")
@@ -148,6 +157,9 @@ def cmd_session(agent, arg):
 
 
 def cmd_resume(agent, arg):
+    if agent.subagents.active() or agent.pending_reports():
+        ui.info("请先等待后台子任务结束并接收汇报，再恢复会话")
+        return
     target = arg.strip()
     repl = getattr(agent, "repl", None)
     if not target and repl:
@@ -182,6 +194,8 @@ def cmd_resume(agent, arg):
         return
     if agent.session:
         agent.save_session()  # 先把当前会话存好再切走
+    if repl:
+        repl.focus = None
     agent.resume_session(loaded)
     agent.pending_lesson = None
     if agent.tool_view:
@@ -192,25 +206,6 @@ def cmd_resume(agent, arg):
         ui.info(f"已恢复会话 {loaded.id}（{len(agent.messages)} 条消息）")
     if loaded.meta.get("cwd") and str(agent.cwd) != loaded.meta["cwd"]:
         ui.info(f"注意：原会话在 {loaded.meta['cwd']} 打开，当前目录是 {agent.cwd}，bash 仍在当前目录执行")
-
-
-# 运行时开关：/plan、/swarm。不带参数时切换，on / off 显式设置
-
-def _toggle(arg):
-    """只认 on / off；不认识的写法返回 None。"""
-    return {"on": True, "off": False}.get(arg.strip().lower())
-
-
-def cmd_plan(agent, arg):
-    want = _toggle(arg) if arg else (not agent.plan_mode)
-    if want is None:
-        ui.error("用法：/plan on | /plan off（不带参数则切换）")
-        return
-    agent.plan_mode = want
-    if want:
-        ui.info("计划模式：已开启（只调研不改文件，bash 只放行只读命令）")
-    else:
-        ui.info("计划模式：已关闭（命令恢复正常执行）")
 
 
 # 自举自救：快照、回滚
@@ -298,7 +293,6 @@ COMMANDS = {
     "/check": (cmd_check, "离线检查启动、模型工具调用与 Bash"),
     "/extensions": (cmd_extensions, "列出已加载的扩展和它们来自哪一级"),
     "/think": (cmd_think, "查看上一次的完整思考内容（也可以按 Ctrl+O）"),
-    "/plan": (cmd_plan, "计划模式开关：/plan on | /plan off，不带参数则切换"),
     "/snapshot": (cmd_snapshot, "给 sevolo 源码拍一份快照"),
     "/rollback": (cmd_rollback, "列出快照，或 /rollback <id> 恢复"),
     "/exit": (cmd_exit, "退出"),

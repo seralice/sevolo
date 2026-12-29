@@ -265,6 +265,8 @@ def show_thinking():
 def tool_label(name, args):
     """非 bash 工具在屏幕上的一行描述。swarm 的参数里有整段 brief，原样打出来会刷满一屏。"""
     from sevolo.file_tools import NAMES
+    if name in ("submit_plan", "update_plan", "enter_plan_mode"):
+        return {"submit_plan": "提交计划", "update_plan": "更新进度", "enter_plan_mode": "进入计划模式"}[name]
     if name in NAMES:
         label = f"{name}  {args.get('path', '')}"
         if name == "read" and ("offset" in args or "limit" in args):

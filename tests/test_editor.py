@@ -5,13 +5,15 @@ import threading
 import unittest
 from contextlib import AsyncExitStack
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from prompt_toolkit.application import create_app_session
 from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.keys import Keys
 from prompt_toolkit.output import DummyOutput
 
-from sevolo import cli, ui
+from sevolo import cli, session, ui
 from sevolo.agent import Agent
 from sevolo.editor import Editor, EditorHistory
 from sevolo.repl import Repl
@@ -103,6 +105,89 @@ class InputTests(unittest.IsolatedAsyncioTestCase):
         await self.send("\x03", "")
         await self.send("\x1b[A", raw)
         self.assertEqual(self.repl.editor.message(raw).content, "a" + text + "b")
+
+    async def test_plan_menu_save_revise_cancel_and_execute_with_context(self):
+        a = self.agent
+        requests = []
+
+        def model(system):
+            requests.append(list(a.messages))
+            actions = [("enter_plan_mode", {}), ("submit_plan", {"plan": "# 提案\n检查入口"})]
+            calls = []
+            if len(requests) <= len(actions):
+                name, args = actions[len(requests)-1]
+                calls.append(dict(id=name, name=name, args=args))
+            return dict(role="assistant", text="done", tool_calls=calls)
+
+        a.call_model = model
+        with patch.object(ui, "plain") as display:
+            self.pipe.send_text("research\r")
+            await self.until(lambda: self.repl.pending_ask)
+            self.assertIn("检查入口", display.call_args.args[0])
+            self.assertIn("新会话执行", "".join(t for _, t in self.repl.approval_text()))
+            fake_view = SimpleNamespace(limit=200, page=50, anchor=None, top=100,
+                                        scroll=lambda d: None)
+            self.repl.transcript.top = 100
+            with patch.object(self.repl, "transcript", fake_view):
+                all_bindings = self.repl.approval_keys().bindings
+                for key, expected in ((Keys.Home, 0), (Keys.End, None), (Keys.PageUp, 50)):
+                    binding = next(b for b in all_bindings if b.keys == (key,))
+                    fake_view.top = 100
+                    if key == Keys.PageUp:
+                        fake_view.scroll = lambda d: setattr(fake_view, "top", 100 + d)
+                    binding.handler(SimpleNamespace(key_sequence=[SimpleNamespace(key=key)]))
+                    self.assertEqual(fake_view.top, expected)
+            self.pipe.send_text("\r")
+            await self.until(lambda: not self.repl.busy())
+            for keys in ("\x1b[A\r", "\x1b", "\x1b[A\x1b[A\r"):
+                self.assertTrue(a.plan_mode)
+                self.assertEqual(len(requests), 2)
+                self.pipe.send_text("/plan review\r")
+                await self.until(lambda: self.repl.pending_ask)
+                self.pipe.send_text(keys)
+                await self.until(lambda: not self.repl.busy())
+        self.assertFalse(a.plan_mode)
+        self.assertEqual(len(requests), 3)
+        self.assertEqual(requests[-1][0]["content"], "research")
+        self.assertEqual(requests[-1][-1]["source"], "plan")
+        self.assertEqual(session.previous_input(a.messages, a.cwd)[1], "research")
+
+    async def test_plan_handoff_new_session_preserves_original_and_draft(self):
+        a = self.agent
+        with (patch.object(session, "SESSIONS_DIR", a.cwd / "sessions"),
+              patch.object(session.Session, "suggest_title"), patch.object(ui, "plain")):
+            old = a.session = session.create(a.cwd, "chat", "offline")
+            a.planning.switch(True)
+            requests = []
+
+            def model(system):
+                requests.append(list(a.messages))
+                if len(requests) == 1:
+                    self.release.wait(5)
+                    calls = [dict(id="draft", name="submit_plan", args={"plan": "验证入口"})]
+                else:
+                    calls = []
+                return dict(role="assistant", text="done", tool_calls=calls)
+
+            a.call_model = model
+            self.pipe.send_text("old context\r")
+            await self.until(lambda: requests)
+            await self.send("draft\x1b[D", "draft")
+            await self.until(lambda: self.repl.buffer.cursor_position == 4)
+            self.release.set()
+            await self.until(lambda: self.repl.pending_ask)
+            self.pipe.send_text("\x1b[B\r")
+            await self.until(lambda: not self.repl.busy())
+            self.assertEqual(len(requests), 2)
+            self.assertFalse(a.plan_mode)
+            self.assertNotEqual(a.session.id, old.id)
+            self.assertEqual(len(requests[1]), 1)
+            self.assertIn("验证入口", requests[1][0]["content"])
+            self.assertNotIn("old context", requests[1][0]["content"])
+            self.assertEqual(session.load(old.id).messages[0]["content"], "old context")
+            self.assertTrue(session.load(old.id).meta["planning"]["active"])
+            self.assertEqual(self.repl.buffer.text, "draft")
+            self.assertEqual(self.repl.buffer.cursor_position, 4)
 
     async def test_image_and_text_shortcuts(self):
         path = self.agent.cwd / "shot.png"

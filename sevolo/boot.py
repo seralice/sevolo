@@ -39,7 +39,8 @@ def main():
         print(f"sevolo {__version__}")
         return
     if args in (["--help"], ["-h"]):
-        print("用法：sevolo [--swarm] [任务] | init | doctor | plugin --help | --version | --self-check [--live] | --verify-self")
+        print("用法：sevolo [--swarm | --no-swarm] [任务] | init | doctor | plugin --help | --version | --self-check [--live] | --verify-self")
+        print("默认 Build + Swarm Auto，--swarm 鼓励并行，--no-swarm 禁止派发")
         print("管理：sevolo install | update | list | inspect | enable | call | config | sandbox，详见 plugin --help")
         print("运行记录：sevolo tasks | events | stats，可加 --session 会话ID 或 --task 任务ID")
         print("自动化：sevolo --help --json。任务以命令名开头时用 sevolo -- 任务。")

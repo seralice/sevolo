@@ -129,7 +129,8 @@ class Session:
                     meta = json.loads(path.read_text(encoding="utf-8"))
                     meta.update(title=title, generated_title=True, title_usage=reply.get("usage", {}))
                     _atomic_write(path, json.dumps(meta, ensure_ascii=False, indent=2))
-                    self.meta = meta
+                    # Keep live planning state if a tool ran while the title was generated.
+                    self.meta.update(title=title, generated_title=True, title_usage=reply.get("usage", {}))
             except Exception:
                 # 网关不可用时沿用本地标题，不影响对话。
                 return

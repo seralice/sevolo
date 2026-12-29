@@ -22,10 +22,11 @@ class CoordinationTests(unittest.TestCase):
         self.a = Agent({}, self.cwd)
         self.a.max_steps = 90
 
-    def test_explicit_opt_in_and_role_boundaries(self):
+    def test_auto_default_and_role_boundaries(self):
         a = self.a
         self.assertNotIn("Swarm mode is ON", a.build_system())
-        self.assertNotIn("spawn_agent", [t["name"] for t in a.tool_specs()])
+        self.assertIn("Swarm Auto", a.build_system())
+        self.assertIn("spawn_agent", a.kernel.tools())
         commands.cmd_swarm(a, "on")
         self.assertIn("Swarm mode is ON", a.build_system())
         self.assertIn("explorer", a.build_system())
@@ -35,6 +36,10 @@ class CoordinationTests(unittest.TestCase):
         self.assertIn("spawn_agent", [t["name"] for t in a.tool_specs()])
         commands.cmd_swarm(a, "off")
         self.assertNotIn("Swarm mode is ON", a.build_system())
+        self.assertNotIn("spawn_agent", a.kernel.tools())
+        commands.cmd_swarm(a, "auto")
+        self.assertIn("spawn_agent", a.kernel.tools())
+        self.assertIn("Swarm Auto", a.build_system())
 
     def test_legacy_tools_require_explicit_opt_in(self):
         a = self.a

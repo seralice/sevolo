@@ -42,7 +42,7 @@ agent.py                模型循环、消息配对、任务取消、工具调�
       ├── skills.py     读取 ~/.sevolo/skills 和 .sevolo/skills 下的 SKILL.md（只解析 frontmatter）
       ├── extensions/   只读与命令审批策略、输出截断，兼容旧 compact 导入
       ├── plan.py       计划模式的命令白名单检查
-      ├── packages/     官方包 providers、terminal、workspace、memory、compact、swarm
+      ├── packages/     官方包 providers、terminal、workspace、memory、compact、planning、swarm
       ├── subagents.py  后台子 Agent 注册表：状态、轨迹、追加指示、强制终止、汇报回收
       ├── snapshot.py   自举自救：任务前后快照 + 子进程自检 + 自动回滚
       ├── session.py    会话落盘：每个会话一个 id，/resume 找回
@@ -69,9 +69,10 @@ Anthropic 协议会手动设置 `cache_control` 断点：静态的系统提示�
 | `workspace` | Bash 和文件工具，基础包 |
 | `memory` | 工作区说明、经验召回、用户确认保存和 `/memory`，基础包 |
 | `compact` | 上下文压缩与可选的请求历史缩短 |
+| `planning` | 计划文件、审批、任务进度、`/plan` 和 `/todos`，必加载 |
 | `swarm` | 并行调度、角色提示、派发工具和 `/agents` 等命令 |
 
-默认挂载八个包。Swarm 仍要用 `/swarm on` 或 `--swarm` 开启派发。`/swarm off` 保留管理命令，`/disable swarm` 会一起移除该包的工具、提示和命令。`/enable swarm` 恢复包后可重新开启派发。有子任务运行时请先等待结束。基础包始终启用。
+默认挂载九个包，以 **Build + Swarm Auto** 启动。`/swarm off` 保留管理命令，`/disable swarm` 会一起移除该包的工具、提示和命令。`/enable swarm` 恢复包后可用 `/swarm auto` 开启自动派发。有子任务运行时请先等待结束。基础包始终启用。
 
 #### 给 AI 和脚本的管理命令
 
@@ -413,7 +414,22 @@ MCP Server 写在 `~/.sevolo/config.json` 里（仓库自带一个示范 Server�
 
 ### 计划模式
 
-`/plan on`、`/plan off`，只输入 `/plan` 则切换。开启后系统提示词要求模型只调研、最后输出编号计划，
+默认处于 Build。需要先调研时，主 Agent 可以调用 `enter_plan_mode` 进入 Plan，用户也可以输入 `/plan on`。有可写子任务时须等它结束。进入后立即按只读策略检查后续调用，包括同一批次的调用。子任务也只能调研。模型没有退出 Plan 的工具。
+
+调研结束后，主 Agent 用 `submit_plan` 提交一份可独立阅读的 Markdown。宿主为每版生成独立的 `.sevolo/plans/<时间>-<随机标识>.md` 文件，最多 64 KiB。模型不能指定写入路径。默认终端显示全文，用 PgUp/PgDn 翻页、Home/End 跳首尾、↑↓ 选择、Enter 确认。
+
+| 选项 | 确认后的行为 |
+|---|---|
+| 新会话执行 | 新开 Build 会话，仅把获批计划作为任务交接。旧对话仍可 `/resume`，旧会话命令授权、已读范围和子任务记录不带入 |
+| 保留当前上下文执行 | 在当前会话进入 Build，保留调研历史和已读范围 |
+| 继续修改计划 | 留在 Plan，输入修改意见，再提交完整的新版本 |
+| 仅保存，稍后执行 | 默认选项。Esc 也只保存，留在 Plan 等待后续指令 |
+
+`/plan show` 查看当前会话的最新提案，`/plan review` 再次审阅。审批期间文件发生变化会取消执行。两种执行方式都会重新开始一次受任务守卫检查的任务，命令审批仍然生效。新会话仍加载正常的项目规范和记忆。单任务和管道输入不会自动执行提案，可在原工作目录启动终端并 `/resume` 原会话后审阅。用户手动 `/plan off`、`/plan` 或 Shift+Tab 切回 Build 只切换模式，不执行计划。
+
+Build 中，主 Agent 可调用 `update_plan` 更新当前会话的进度清单。每次传完整 `plan` 数组，每项包含 `step` 和 `status`（`pending`、`in_progress`、`completed`），同一时间最多一项进行中。终端显示完成数和当前步骤，`/todos` 查看全部，空数组清空进度。更新进度不改动已提交的 Markdown。
+
+在 Plan 下，
 `bash` 只放行只读命令（`ls`、`cat`、`grep`、`rg`、`find`、`git status / diff / log / show` 等），限单行字面命令，禁用路径形式的程序名和变量、通配展开，Bash 管道、`;`、`&&` 连接的每一段都要在白名单里；
 引号外的 `< > ( )`（重定向、进程替换、子 shell）、命令替换、`find -exec`、`rg --pre`、`git --ext-diff` 这类会写文件或执行外部程序的写法一律拦截。
 被拦的命令不执行，原因作为工具结果交给模型。
@@ -422,13 +438,13 @@ MCP Server 写在 `~/.sevolo/config.json` 里（仓库自带一个示范 Server�
 
 ### 后台子 Agent（swarm）
 
-默认单 Agent。交互中输入 `/swarm on` 或启动时使用 `sevolo --swarm`。单任务示例：
+`/swarm auto` 是默认策略。主 Agent 根据任务能否拆分、预期收益和额外 Token 开销决定是否派发。`/swarm off` 或启动参数 `--no-swarm` 关闭派发。`/swarm on` 或 `--swarm` 鼓励并行调查。例子如下。
 
 ```bash
 sevolo --swarm "检查调用链与现有测试，修复导入错误并验证"
 ```
 
-开启后，主 Agent 的系统提示会明确要求主动寻找独立任务。即使只改一个文件，也能把调用链和测试预期分开调查，主 Agent 负责整合与验收。小改动、强依赖步骤或用户明确要求独立处理时，可以不派发。连续六轮只调用 read 或 bash 并且没有活跃子任务时，第七轮会临时提醒一次。提醒不新增模型请求，不写入聊天历史，但可能影响当轮缓存命中。
+显式开启 On 后，主 Agent 会主动寻找独立任务，例如把调用链和测试预期分开调查，再整合与验收。小改动、强依赖步骤或用户明确要求独立处理时，可以不派发。仅 On 模式下，连续六轮只调用 read 或 bash 并且没有活跃子任务时，第七轮会临时提醒一次。提醒不新增模型请求，不写入聊天历史，但可能影响当轮缓存命中。
 
 主 Agent 可使用以下工具。单任务和交互模式都支持异步派发。
 
@@ -630,7 +646,7 @@ Linux 取图使用 wl-paste 或 xclip。SSH 会话读取远端剪贴板，无法
 交互模式下，每次调用都有编号。滚动区保留命令摘要、耗时和结果，成功时预览前两行，失败时显示退出码和最后三行。主任务和子 Agent 共用编号，按开始顺序排列。
 
 - 可在配置文件中设置 `"compress_tool_history": true` 试用历史工具输出压缩，默认关闭。仅缩短发送给模型的较早成功结果，保留最近两轮工具输出和会话记录。可能降低前缀缓存命中率。
-- 先用 Bash 的 rg -n 定位，再用 read 按行查看（offset 从 1 起，limit 为最多行数，按提示续读）。edit 只修改已读范围，支持单次 old_string/new_string 或 edits 数组批量替换。同一批基于同一份原文匹配，任一项不唯一或重叠则整批取消。write 可新建文件，覆盖前需读完整个文件。连续 edit 会保留已读范围并按替换长度调整位置，未读区域仍需 read。用 write 写入或外部修改后需重新读取。差异仍以红绿 Diff 展示。仅处理工作目录内 1 MiB 以内的 UTF-8 文本。Plan 模式仅放行 read 和原有的只读命令。
+- 先用 Bash 的 rg -n 定位，再用 read 按行查看（offset 从 1 起，limit 为最多行数，按提示续读）。edit 只修改已读范围，支持单次 old_string/new_string 或 edits 数组批量替换。同一批基于同一份原文匹配，任一项不唯一或重叠则整批取消。write 可新建文件，覆盖前需读完整个文件。连续 edit 会保留已读范围并按替换长度调整位置，未读区域仍需 read。用 write 写入或外部修改后需重新读取。差异仍以红绿 Diff 展示。仅处理工作目录内 1 MiB 以内的 UTF-8 文本。Plan 模式下文件工具仅开放 read，提案由宿主单独保存。
 - 修改成功后，左列为旧行号，右列为新行号，红色 - 表示删除，绿色 + 表示新增。
 - 快速连按两次 Esc 回退到上一条真实输入并放回编辑框，可连续回退。原会话可通过 /resume 找回，项目文件保持原样。已有文件必须重新 read 才能使用专用工具修改。Bash 仍可运行脚本。
 - 按 **Ctrl+O** 隐藏输入区，进入全局只读预览，展开思考、命令、结果和粘贴的文字。图片显示为占位符。

@@ -16,7 +16,8 @@ def setup(ctx):
         if agent.is_worker and owner != "workspace":
             return False
         if agent.plan_mode:
-            return (owner == "workspace" and name in READ) or owner == "swarm"
+            return ((owner == "workspace" and name in READ) or owner == "swarm"
+                    or (owner == "planning" and name == "submit_plan"))
         return True
 
     def check(_, call):
@@ -28,8 +29,8 @@ def setup(ctx):
                 return plan.violation(args["command"])
             if agent.mcp.has_tool(name) and visible(None, name):
                 return None
-            swarm = agent.kernel.plugins.get("swarm")
-            if name not in READ and (agent.is_worker or not swarm or name not in swarm.tools):
+            if not any(name in ctx.tools and visible(owner, name)
+                       for owner, ctx in agent.kernel.plugins.items()):
                 return "计划模式禁止修改文件或调用未知工具"
         return scopes.guard(agent, name, args)
 

@@ -3,13 +3,15 @@ from sevolo.subagents import RUNNING, WAITING
 
 
 def cmd_swarm(agent, arg):
-    from sevolo.commands import _toggle
-    want = _toggle(arg) if arg else (not agent.swarm_mode)
-    if want is None:
-        ui.error("用法：/swarm on | /swarm off（不带参数则切换）")
+    choices = {"auto": "auto", "on": True, "off": False}
+    mode = arg.strip().lower() or ("off" if agent.swarm_mode == "auto" else "auto")
+    if mode not in choices:
+        ui.error("用法：/swarm auto | on | off")
         return
-    agent.swarm_mode = want
-    if want:
+    agent.swarm_mode = choices[mode]
+    if mode == "auto":
+        ui.info("Swarm Auto：按需派发独立任务，子任务会额外消耗 Token")
+    elif mode == "on":
         ui.info("Swarm 已开启，主 Agent 会评估并行调查和分工。/agents 查看，/send 纠偏，/kill 终止")
     else:
         ui.info("Swarm 模式：已关闭（派发工具已移除）")
@@ -20,7 +22,7 @@ def cmd_swarm(agent, arg):
 def cmd_agents(agent, arg):
     subs = agent.subagents.items if agent.subagents else []
     if not subs:
-        ui.info("还没有派发过子 Agent（先 /swarm on，再让它把任务拆开）")
+        ui.info("还没有派发过子 Agent")
         return
     active = len(agent.subagents.active())
     usage = sum(s.tokens() for s in subs)
@@ -93,7 +95,7 @@ def cmd_kill(agent, arg):
 
 
 COMMANDS = {
-    "swarm": (cmd_swarm, "Swarm 模式开关：/swarm on | /swarm off，不带参数则切换"),
+    "swarm": (cmd_swarm, "协作策略：/swarm auto | on | off，不带参数在关闭和自动间切换"),
     "agents": (cmd_agents, "列出所有子 Agent 和进度"),
     "agent": (cmd_agent, "查看子 Agent 详情并进入它的对话窗口"),
     "back": (cmd_back, "离开子 Agent 对话窗口，返回主 Agent"),

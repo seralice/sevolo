@@ -48,9 +48,10 @@ class PolicyTests(unittest.TestCase):
             hook = Mock(return_value=None)
             a.on("tool_call", hook)
             a.plan_mode = True
+            a.swarm_mode = False
             a.mcp.get_tool_specs = Mock(return_value=[{"name": "remote"}])
             a.mcp.call_tool = Mock()
-            self.assertEqual(set(a.kernel.tools()), {"read", "bash"})
+            self.assertEqual(set(a.kernel.tools()), {"read", "bash", "submit_plan"})
             self.assertIn("拦截", self.run_command("git push origin work"))
             self.assertIn("拦截", a.dispatch(dict(name="remote", args={})))
             a.mcp.call_tool.assert_not_called()
@@ -72,7 +73,8 @@ class PolicyTests(unittest.TestCase):
                                     "docs": {"command": "second", "plan_tools": ["search"]}})
         self.addCleanup(a.mcp.close)
         a.plan_mode = True
-        self.assertEqual(set(a.kernel.tools()), {"read", "bash", "docs__search"})
+        a.swarm_mode = False
+        self.assertEqual(set(a.kernel.tools()), {"read", "bash", "docs__search", "submit_plan"})
         call = dict(name="docs__search", args={"query": "help"})
         self.assertEqual(a.dispatch(call), "result")
         second.call_tool.assert_called_once_with("search", call["args"])

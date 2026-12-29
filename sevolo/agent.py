@@ -105,7 +105,7 @@ class Agent:
         self.max_steps = None  # None 表示不限步数；无人值守的入口设成 MAX_STEPS（见 cli.py）
         # 运行时可开关的模式（/plan、/swarm），以及子 Agent（swarm 的 worker / verifier）用到的几项
         self.plan_mode = False    # 计划模式：bash 只放行只读命令
-        self.swarm_mode = False   # swarm 模式：工具列表里多一个 swarm
+        self.swarm_mode = "auto"  # True/False 兼容原有强制开启和关闭
         self.is_worker = False    # 子 Agent：不能再调 swarm、不画转圈
         self.no_hooks = False     # 子 Agent 不触发 before_agent_start，系统提示词由 system_extra 决定
         self.label = ""           # 子 Agent 在自己打印的命令 / 输出前加的名字
@@ -212,6 +212,14 @@ class Agent:
         self.files.seen.clear()
         self.session = session
         meta = session.meta
+        flow = getattr(self, "planning", None)
+        if flow:
+            flow.submitted = False
+        self.plan_mode = bool(meta.get("planning", {}).get("active"))
+        self.inbox.clear()
+        self.evidence.clear()
+        if not self.subagents.active():
+            self.subagents = Manager(self)
         self.context_tokens = meta.get("context_tokens", 0) or 0
         usage = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}
         usage.update(meta.get("usage") or {})
@@ -283,12 +291,9 @@ class Agent:
         if not self.no_hooks:
             system = self.emit("before_agent_start", system)
         sections = []
-        if self.plan_mode:
-            if self.is_worker:
-                sections.append(f"Read-only assignment. Use read or these Bash commands: {plan.allowed_summary()}. "
-                                "Follow the task constraints even if a command is available.")
-            else:
-                sections.append(plan.PROMPT_SECTION)
+        if self.plan_mode and self.is_worker:
+            sections.append(f"Read-only assignment. Use read or these Bash commands: {plan.allowed_summary()}. "
+                            "Follow the task constraints even if a command is available.")
         sections = self.emit("mode_prompt", sections)
         if self.system_extra:
             sections.append(self.system_extra)
@@ -374,11 +379,17 @@ class Agent:
         if not self.is_worker:
             self.load_extensions()  # 子 Agent 用自己的钩子副本（见 swarm.make_child），这里不再重载
         self.last_bash_ok = False
+        if getattr(self, "planning", None):
+            self.planning.submitted = False
         system = self.build_system(task)
         if task is not None:
             # REPL 已将附件编成结构化内容，粘贴的日志即使含 [image: ...] 也按原文发送。
-            content = task if self.interactive or self.is_worker else parse_user_content(task, self.cwd)
-            self.messages.append({"role": "user", "source": "human", "content": content})
+            if getattr(task, "message_source", None) == "plan":
+                source, content = "plan", str(task)
+            else:
+                source = "human"
+                content = task if self.interactive or self.is_worker else parse_user_content(task, self.cwd)
+            self.messages.append({"role": "user", "source": source, "content": content})
             self.save_session()  # 先存一份：任务中途被杀，至少能 /resume 回来
 
         answer, answer_streamed = None, False
@@ -403,6 +414,7 @@ class Agent:
                     continue
                 answer, answer_streamed = reply["text"], self.last_streamed
                 break
+            was_planning = self.plan_mode
             for call in reply["tool_calls"]:
                 name, args = call["name"], call["args"]
                 shown = args.get("command", "") if name == "bash" else ui.tool_label(name, args)
@@ -418,7 +430,10 @@ class Agent:
                     known = name in self.mcp.tool_map or any(name in ctx.tools for ctx in self.kernel.plugins.values())
                     tool = name if known and re.fullmatch(r"[a-zA-Z0-9_.-]{1,64}", name) else "unknown"
                     with runtime.operation(self.current_task, "tool", tool) as event:
-                        if self.cancel_event is not None and self.cancel_event.is_set():
+                        if getattr(self, "planning", None) and self.planning.submitted:
+                            raw_output = output = "计划已提交，后续调用未执行"
+                            event["status"] = "cancelled"
+                        elif self.cancel_event is not None and self.cancel_event.is_set():
                             raw_output = output = "（子任务已终止，未执行）"
                             event["status"] = "cancelled"
                         else:
@@ -450,6 +465,11 @@ class Agent:
                         ui.output(output, self.label)
                 self.messages.append({"role": "tool", "tool_call_id": call["id"], "content": output})
                 self.save_session()  # 保存每项结果，恢复时只为未落盘的调用补占位
+            if getattr(self, "planning", None) and self.planning.submitted:
+                answer = self.planning.receipt()
+                break
+            if self.plan_mode != was_planning:
+                system = self.build_system(task)
 
         if answer is None:
             self.check_cancel()

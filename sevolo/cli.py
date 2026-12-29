@@ -55,8 +55,8 @@ def _run_one(agent, task, current):
 
 def main():
     args = sys.argv[1:]
-    swarm_enabled = args[:1] == ["--swarm"]
-    if swarm_enabled:
+    swarm_flag = args[0] if args and args[0] in ("--swarm", "--no-swarm") else None
+    if swarm_flag:
         args = args[1:]
     if args[:1] == ["--"]:
         args = args[1:]
@@ -81,9 +81,11 @@ def main():
         agent = Agent(config, Path.cwd(), restore_plugins=True)
     except ValueError as exc:
         sys.exit(str(exc))
-    if swarm_enabled:
+    if swarm_flag == "--swarm":
         agent.kernel.enable("swarm")
-    agent.swarm_mode = swarm_enabled
+        agent.swarm_mode = True
+    elif swarm_flag == "--no-swarm":
+        agent.swarm_mode = False
     # 每个进程开一个新会话：/clear 和下次启动都换 id，旧会话不会被覆盖
     agent.session = session_store.create(Path.cwd(), config["api"], config["model"])
     try:

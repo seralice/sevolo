@@ -493,8 +493,8 @@ class Repl:
 
         @kb.add("s-tab", filter=Condition(lambda: not self.buffer.complete_state))
         def _(event):
-            if not (self.pending_ask or self.busy() or self.focus or self.has_agents()):
-                self.agent.plan_mode = not self.agent.plan_mode
+            if not (self.pending_ask or self.busy() or self.focus or self.has_agents() or self.pending):
+                self.agent.planning.switch(not self.agent.plan_mode)
 
         @kb.add(Keys.BracketedPaste)
         def _(event):
@@ -659,7 +659,7 @@ class Repl:
                 return True
         elif text.startswith("/"):
             inspect = isinstance(msg.content, str) and msg.content.strip().partition(" ")[0] in (
-                "/tasks", "/events", "/stats"
+                "/tasks", "/events", "/stats", "/todos"
             )
             if (self.busy() or self.pending) and not inspect:
                 ui.info("任务进行中或队列未清空，保留命令草稿")
@@ -698,24 +698,45 @@ class Repl:
             if self.paused or self.interrupted:
                 return False
             if self.busy():
+                if mode == "review":
+                    return False
                 if msg is not None:
                     self.pending.append((mode, msg))
                 return True
             done = self.worker_done = threading.Event()
-            self.worker = threading.Thread(target=self.work, args=(msg, done), daemon=True)
+            self.worker = threading.Thread(target=self.work, args=(msg, done, mode == "review"), daemon=True)
             self.worker.start()
             return True
 
-    def work(self, msg, done):
+    def work(self, msg, done, review=False):
         try:
             while True:
-                if msg is not None:
-                    ui.user(msg.preview, msg.content)
-                session = self.agent.session
-                first = msg is not None and session and not self.agent.messages
-                ok = self.run_rounds(msg.content if msg is not None else None)
-                if first and ok and not self.interrupted:
-                    session.suggest_title(self.agent.provider, msg.content)
+                if review:
+                    ok = True
+                else:
+                    if msg is not None:
+                        ui.user(msg.preview, msg.content)
+                    current_session = self.agent.session
+                    first = msg is not None and current_session and not self.agent.messages
+                    ok = self.run_rounds(msg.content if msg is not None else None)
+                    if first and ok and not self.interrupted:
+                        current_session.suggest_title(self.agent.provider, msg.content)
+                flow = self.agent.planning
+                while ok and not self.interrupted and (review or flow.submitted):
+                    # The proposal task (including its snapshot guard) has fully finished.
+                    review = False
+                    try:
+                        approved = flow.review(self)
+                    except (OSError, ValueError) as exc:
+                        ui.error(f"无法审阅计划：{exc}")
+                        return
+                    if not approved or self.interrupted:
+                        break
+                    self.focus = None
+                    ui.info("开始执行已批准的计划")
+                    ok = self.run_rounds(approved)
+                if not ok or self.interrupted:
+                    return
                 with self.start_lock:
                     if self.rewind_pending or not ok or self.interrupted or not self.pending:
                         self.finish_worker(done)
@@ -756,6 +777,7 @@ class Repl:
             agent.messages = history
             agent.context_tokens = 0
             agent.pending_lesson = None
+            agent.planning.submitted = False
             agent.last_bash_ok = False
             agent.files.seen.clear()
             agent.save_session()
@@ -841,14 +863,15 @@ class Repl:
             return []
         box = self.pending_ask[1]
         rows = [("class:status.warn", f"  {box['question']}\n")]
-        options = ["拒绝（默认）", "允许本次"]
+        options = box["options"] or ["拒绝（默认）", "允许本次"]
         if box["rule"]:
             options.append(f"本会话不再询问 (Don't ask)：{box['rule']}")
         for i, label in enumerate(options):
             selected = box["choice"] == i
             rows.append(("class:completion-menu.completion.current" if selected else "class:status.key",
                          (" ❯ " if selected else "   ") + label + "\n"))
-        rows.append(("class:status", "  ↑↓ 选择   Enter 确认   Esc 拒绝"))
+        hint = "Esc 仅保存   PgUp/PgDn 查看计划" if box["options"] else "Esc 拒绝"
+        rows.append(("class:status", "  ↑↓ 选择   Enter 确认   " + hint))
         return rows
 
     def approval_keys(self):
@@ -859,12 +882,30 @@ class Repl:
         def move(event):
             box = self.pending_ask[1]
             delta = 1 if event.key_sequence[-1].key == Keys.Down else -1
-            box["choice"] = (box["choice"] + delta) % (3 if box["rule"] else 2)
+            count = len(box["options"]) if box["options"] else (3 if box["rule"] else 2)
+            box["choice"] = (box["choice"] + delta) % count
+
+        @kb.add("pageup")
+        @kb.add("pagedown")
+        @kb.add("home")
+        @kb.add("end")
+        def scroll(event):
+            if self.pending_ask[1]["options"]:
+                view = self.transcript
+                key = event.key_sequence[-1].key
+                view.anchor = None
+                if key == Keys.Home:
+                    view.top = 0
+                elif key == Keys.End:
+                    view.top = None
+                else:
+                    view.scroll(-max(1, view.page) if key == Keys.PageUp else max(1, view.page))
 
         @kb.add("c-m", eager=True)
         @kb.add("c-j", eager=True)
         def accept(event):
-            self.answer_ask(("n", "y", "a")[self.pending_ask[1]["choice"]])
+            box = self.pending_ask[1]
+            self.answer_ask((box["options"] or ("n", "y", "a"))[box["choice"]])
 
         @kb.add("escape")
         @kb.add("c-c")
@@ -879,12 +920,13 @@ class Repl:
 
         return kb
 
-    def ask(self, question, *, rule=None):
+    def ask(self, question, *, rule=None, options=None):
         # Keep the editor document, cursor, attachments and history untouched.
         with ui.CONFIRM_LOCK:
             if not self.app.is_running:
                 return False
-            done, box = threading.Event(), dict(question=question, rule=rule, choice=0)
+            done = threading.Event()
+            box = dict(question=question, rule=rule, options=options, choice=len(options) - 1 if options else 0)
             pending = (done, box)
             self.transcript.top = None
             self.pending_ask = pending
@@ -902,7 +944,11 @@ class Repl:
     def answer_ask(self, text):
         done, box = self.pending_ask
         self.pending_ask = None
-        box["answer"] = "session" if box.get("rule") and text == "a" else text == "y"
+        if box.get("options"):
+            box["answer"] = text if text in box["options"] else False
+            self.transcript.top = None
+        else:
+            box["answer"] = "session" if box.get("rule") and text == "a" else text == "y"
         done.set()
         self.app.invalidate()
 

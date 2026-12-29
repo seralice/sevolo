@@ -147,6 +147,7 @@ class Packages(unittest.TestCase):
 
     def test_no_fallback_without_isolation(self):
         with (
+            patch("sevolo.plugin_sandbox._backend", return_value="bubblewrap"),
             patch("sevolo.plugin_sandbox.BWRAP", self.root / "missing"),
             patch("sevolo.kernel._execute") as run,
         ):
