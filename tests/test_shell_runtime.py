@@ -22,11 +22,12 @@ class ShellTests(unittest.TestCase):
             (root / "usr/bin/msys-2.0.dll").touch()
             wsl = Path(tmp) / "System32/bash.exe"
             self.assertEqual(bash.windows_shell(None, None, wsl, "pwsh.exe"), "pwsh.exe")
+            # Windows can expose TEMP under both an 8.3 alias and its resolved long name.
             for git in ("cmd/git.exe", "mingw64/bin/git.exe"):
-                self.assertEqual(Path(bash.windows_shell(None, root / git, wsl, "pwsh.exe")), launch)
-            self.assertEqual(
-                Path(bash.windows_shell(None, None, wsl, "pwsh.exe", [root.parent])), launch
-            )
+                selected = Path(bash.windows_shell(None, root / git, wsl, "pwsh.exe"))
+                self.assertTrue(selected.samefile(launch), selected)
+            selected = Path(bash.windows_shell(None, None, wsl, "pwsh.exe", [root.parent]))
+            self.assertTrue(selected.samefile(launch), selected)
             self.assertEqual(
                 bash.windows_shell("/c/custom/bash.exe", None, None, "pwsh.exe"), "c:/custom/bash.exe"
             )
