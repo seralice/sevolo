@@ -39,9 +39,9 @@ def _check(value):
 
 _close = _api(kernel, "CloseHandle", BOOL, HANDLE)
 _create_profile = _api(
-    userenv, "CreateAppContainerProfile", c.long, LPCWSTR, LPCWSTR, LPCWSTR, PTR, DWORD, PTR
+    userenv, "CreateAppContainerProfile", c.c_long, LPCWSTR, LPCWSTR, LPCWSTR, PTR, DWORD, PTR
 )
-_delete_profile = _api(userenv, "DeleteAppContainerProfile", c.long, LPCWSTR)
+_delete_profile = _api(userenv, "DeleteAppContainerProfile", c.c_long, LPCWSTR)
 _sid_text = _api(security, "ConvertSidToStringSidW", BOOL, PTR, PTR)
 _free_sid = _api(security, "FreeSid", PTR, PTR)
 _free = _api(kernel, "LocalFree", PTR, PTR)
