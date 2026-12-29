@@ -144,7 +144,8 @@ class McpManager:
 
     def __init__(self):
         self.clients = {}         # server_name -> McpClient
-        self.tool_map = {}        # tool_name -> McpClient
+        self.tool_map = {}        # exposed name -> (client, original tool)
+        self.plan_tools = set()
 
     def load_from_config(self, mcp_servers_dict, *, reserved_names=()):
         """读取形如 {"server_a": {"command": "...", "args": [...]}} 的配置并启动。"""
@@ -155,6 +156,11 @@ class McpManager:
             command = cfg.get("command")
             if not command:
                 continue
+            # Bind the user's per-server grant to the original name, before resolving collisions.
+            plan_tools = cfg.get("plan_tools", [])
+            if not isinstance(plan_tools, list) or not all(isinstance(t, str) for t in plan_tools):
+                ui.error(f"[MCP Server {name}] plan_tools 需要工具名列表，已禁用该服务的计划模式授权")
+                plan_tools = []
             args = cfg.get("args", [])
             env = cfg.get("env")
             cwd = cfg.get("cwd")
@@ -168,6 +174,8 @@ class McpManager:
                     while t_name in self.tool_map or t_name in reserved:
                         t_name = f"{name}__{t_name}"
                     self.tool_map[t_name] = (client, t)
+                    if t["name"] in plan_tools:
+                        self.plan_tools.add(t_name)
             except Exception as e:
                 ui.error(f"[MCP Server {name} 启动失败，已跳过] {e}")
 
@@ -194,3 +202,4 @@ class McpManager:
             client.stop()
         self.clients.clear()
         self.tool_map.clear()
+        self.plan_tools.clear()

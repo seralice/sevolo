@@ -10,7 +10,9 @@ def setup(ctx):
 
     def visible(owner, name):
         if owner is None:  # MCP
-            return not agent.plan_mode and not agent.write_paths
+            if agent.write_paths:
+                return False
+            return not agent.plan_mode or (not agent.is_worker and name in agent.mcp.plan_tools)
         if agent.is_worker and owner != "workspace":
             return False
         if agent.plan_mode:
@@ -24,6 +26,8 @@ def setup(ctx):
         if agent.plan_mode:
             if name == "bash":
                 return plan.violation(args["command"])
+            if agent.mcp.has_tool(name) and visible(None, name):
+                return None
             swarm = agent.kernel.plugins.get("swarm")
             if name not in READ and (agent.is_worker or not swarm or name not in swarm.tools):
                 return "计划模式禁止修改文件或调用未知工具"

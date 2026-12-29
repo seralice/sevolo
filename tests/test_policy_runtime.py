@@ -61,6 +61,32 @@ class PolicyTests(unittest.TestCase):
             hook.assert_not_called()
             a.shell.assert_not_called()
 
+    def test_plan_search_grant_is_bound_to_server_and_original_name(self):
+        a = self.agent
+        first, second = Mock(name="first"), Mock(name="second")
+        first.tools = [{"name": "search", "annotations": {"readOnlyHint": True}}]
+        second.tools = [{"name": "search"}, {"name": "edit_index"}]
+        second.call_tool.return_value = "result"
+        with patch("sevolo.mcp.McpClient", side_effect=[first, second]):
+            a.mcp.load_from_config({"other": {"command": "first"},
+                                    "docs": {"command": "second", "plan_tools": ["search"]}})
+        self.addCleanup(a.mcp.close)
+        a.plan_mode = True
+        self.assertEqual(set(a.kernel.tools()), {"read", "bash", "docs__search"})
+        call = dict(name="docs__search", args={"query": "help"})
+        self.assertEqual(a.dispatch(call), "result")
+        second.call_tool.assert_called_once_with("search", call["args"])
+        for name in ("search", "edit_index"):
+            self.assertIn("拦截", a.dispatch(dict(name=name, args={})))
+        first.call_tool.assert_not_called()
+        a.is_worker = True
+        self.assertNotIn("docs__search", a.kernel.tools())
+        self.assertIn("拦截", a.dispatch(call))
+        a.is_worker = a.plan_mode = False
+        self.assertIn("edit_index", a.kernel.tools())
+        a.mcp.close()
+        self.assertFalse(a.mcp.plan_tools)
+
     def test_session_scope_and_distinct_verbs(self):
         with patch.object(ui, "confirm", side_effect=["session", False, False, False]) as ask:
             self.assertEqual(self.run_command("git status"), "ok")

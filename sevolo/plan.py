@@ -126,7 +126,7 @@ def violation(command):
 
 
 PROMPT_SECTION = """# 当前是计划模式（只调研，不改文件）
-用户开启了计划模式，这次你只能调研，不能修改任何东西：
+用户开启了计划模式，这次你只能调研，不能修改任何东西。可用已获准的 MCP 查询工具：
 - bash 只能执行只读命令：ls、cat、head、tail、grep、rg、find、wc、pwd，以及 git status / git diff / git log / git show。
   其他命令会被拦截；重定向（> >> < <<）、命令替换（$(...) 和反引号）、进程替换（<(...)）也会被拦截；
   find 的 -exec / -delete、rg 的 --pre、git 的 --ext-diff / --textconv 这类会执行外部程序的参数同样会被拦截。
@@ -138,7 +138,7 @@ PROMPT_SECTION = """# 当前是计划模式（只调研，不改文件）
 
 if bash.POWERSHELL:
     PROMPT_SECTION = (
-        "Plan mode is read-only. Use read for files. The bash tool accepts only single literal "
+        "Plan mode is read-only. Use read for files and approved MCP tools for research. The bash tool accepts only single literal "
         "PowerShell commands from this list: " + allowed_summary() +
         ". Do not modify files or run scripts. Return a numbered plan and validation steps."
     )

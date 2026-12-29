@@ -11,6 +11,8 @@ Use the active interpreter and checkout. Replace sevolo with the quoted interpre
 
 Build shell prompts default to denial. Only restricted literal git status * and git push * rules can be remembered. A new or resumed session starts without grants. Never offer a persistent plugin grant as a substitute. Without a terminal only the read-only subset can run.
 
+For Plan research, set plan_tools on a trusted server in the user's mcp_servers configuration. List exact original names such as ["search"]. Only the main agent can use these grants. Unlisted tools remain hidden in Plan. Server metadata is not authorization. Verify remote effects before granting access.
+
 ## Install and use
 
 1. Run sevolo list --json. A project directory under .sevolo/packages is discovered directly. Else use sevolo install ./path/to/name --json or sevolo install github:owner/repository/subdirectory@commit --json. Content is copied into the user's global store. No setup runs during installation.

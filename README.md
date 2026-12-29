@@ -261,7 +261,7 @@ def register(agent):
 
 内置保护和压缩策略如下。
 
-- `readonly`：优先检查只读模式和写入范围，Plan 隐藏 MCP、外部工具和写工具。
+- `readonly`：优先检查只读模式和写入范围，Plan 允许已配置的 MCP 查询，隐藏其他外部工具和写工具。
 - `permission_gate`：交互式 Build 命令需审批，见下方“命令审批”。
 - `output_limit`：工具输出超过 4000 字符时截断
 - `compact`：上下文超过阈值时，总结较早的消息（保留最近几条原文，切点不落在工具结果上），原文存档到 `.sevolo/archives/`，摘要里写明存档路径
@@ -389,10 +389,12 @@ MCP Server 写在 `~/.sevolo/config.json` 里（仓库自带一个示范 Server�
 ```json
 {
   "mcp_servers": {
-    "demo": { "command": "python", "args": ["-m", "sevolo.demo_server"] }
+    "demo": { "command": "python", "args": ["-m", "sevolo.demo_server"], "plan_tools": ["get_system_time"] }
   }
 }
 ```
+
+计划模式下，主 Agent 可使用每个服务的 `plan_tools` 列表中明确允许的工具。比如在搜索服务的配置中添加 `"plan_tools": ["search", "fetch_page"]`，使用服务原始工具名；服务间重名仍分别授权。省略表示仅在 Build 中使用该服务。只列出你信任的只读查询。工具描述和服务自报的只读标记不能授予权限，宿主也无法保证服务端无副作用。只读子任务和限定路径的 worker 不继承这项授权。
 
 交互模式下的命令：`/help`、`/memory`、`/guide`、`/check`、`/tools`、`/model`、`/api`、`/effort`、`/usage`、`/new`、`/session`、`/resume`、`/system`、`/plan`、`/swarm`、`/agents`、`/agent`、`/back`、`/send`、`/kill`、`/snapshot`、`/rollback`、`/exit`。
 
