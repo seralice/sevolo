@@ -28,5 +28,7 @@ jobs:
         run: |
           python -m pip install .
           python -m unittest discover -s tests -p 'test*runtime.py' -v
+      - name: Test native AppContainer, job and file broker without Docker
+        run: python -m unittest discover -s tests -p test_windows_sandbox.py -v
       - name: Launch from pwsh with Git Bash and pwsh backends
         run: pwsh -NoProfile -File tests/smoke_shell.ps1

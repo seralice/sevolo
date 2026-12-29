@@ -97,6 +97,14 @@ def revoke(cwd, name, rule=None):
 
 
 def _file(cwd, target, content):
+    if sys.platform == "win32":
+        from sevolo.windows_files import project_file
+
+        with project_file(cwd, target, content is not None) as stream:
+            if content is None:
+                return _read(stream)
+            stream.write(content)
+            return target
     # Walk with directory descriptors so replacing a parent with a symlink cannot redirect I/O.
     parts = target.split("/")
     directory = os.open(cwd, os.O_RDONLY | os.O_DIRECTORY)

@@ -7,11 +7,36 @@ import importlib
 import json
 import os
 from pathlib import Path
-import resource
 import sys
 
 
+def _windows():
+    import msvcrt
+    from ctypes.wintypes import HANDLE, DWORD
+
+    # Refuse to import guest code if launched outside the expected Windows sandbox.
+    kernel = ctypes.windll.kernel32
+    token, size, isolated, job = HANDLE(), DWORD(), DWORD(), DWORD()
+    process = HANDLE(-1)
+    api = ctypes.windll.advapi32
+    if not api.OpenProcessToken(process, 8, ctypes.byref(token)):
+        raise RuntimeError
+    try:
+        if not api.GetTokenInformation(token, 29, ctypes.byref(isolated), 4, ctypes.byref(size)):
+            raise RuntimeError
+        if not isolated.value or not kernel.IsProcessInJob(process, None, ctypes.byref(job)) or not job.value:
+            raise RuntimeError
+    finally:
+        kernel.CloseHandle(token)
+    for fd in (0, 1):
+        msvcrt.setmode(fd, os.O_BINARY)
+
+
 def confine():
+    if sys.platform == "win32":
+        return _windows()
+    import resource
+
     for key, limit in [
         (resource.RLIMIT_CORE, 0),
         (resource.RLIMIT_AS, 256 * 1024**2),
@@ -98,8 +123,9 @@ def send(packet):
 
 def main():
     confine()
-    sys.path.append("/app")
-    sys.path.extend(str(path) for path in sorted(Path("/wheels").glob("*.whl")))
+    base = Path(__file__).parent
+    sys.path.append(str(base / "app"))
+    sys.path.extend(str(path) for path in sorted((base / "wheels").glob("*.whl")))
     request = json.loads(sys.stdin.buffer.readline())
     sys.stdout = sys.stderr
     try:

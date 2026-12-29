@@ -157,6 +157,8 @@ def invoke(pkg, wheels, op="describe", name=None, args=None, *, broker=None):
             try:
                 if backend == "docker":
                     from sevolo.docker_worker import worker
+                elif backend == "appcontainer":
+                    from sevolo.windows_worker import worker
                 else:
                     worker = _bubblewrap
                 with worker(stage, child) as proc:
@@ -189,9 +191,13 @@ def _bubblewrap(stage, child):
 
 
 def _backend():
-    value = os.getenv("SEVOLO_SANDBOX", "bubblewrap")
+    value = os.getenv("SEVOLO_SANDBOX", "appcontainer" if sys.platform == "win32" else "bubblewrap")
+    if value == "appcontainer":
+        if sys.platform != "win32":
+            raise ValueError("AppContainer 沙箱需要 Windows")
+        return value
     if value not in ("bubblewrap", "docker"):
-        raise ValueError("SEVOLO_SANDBOX 仅支持 bubblewrap 或 docker")
+        raise ValueError("SEVOLO_SANDBOX 仅支持 appcontainer、bubblewrap 或 docker")
     return value
 
 
@@ -200,7 +206,7 @@ def probe():
 
     result = {
         "backend": _backend(),
-        "project_files": hasattr(os, "O_NOFOLLOW") and os.open in os.supports_dir_fd,
+        "project_files": sys.platform == "win32" or (hasattr(os, "O_NOFOLLOW") and os.open in os.supports_dir_fd),
     }
     if result["backend"] == "docker":
         from sevolo.docker_worker import IMAGE
