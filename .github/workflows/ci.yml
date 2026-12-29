@@ -4,7 +4,7 @@ on:
   workflow_call:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, refactor/plugin-kernel]
 
 permissions:
   contents: read
@@ -27,12 +27,18 @@ jobs:
           python-version: ${{ matrix.python }}
           cache: pip
           cache-dependency-path: pyproject.toml
+      - name: Install Linux sandbox dependencies
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap libseccomp2
       - name: Install Sevolo
         run: python -m pip install .
       - name: Check the installed CLI and packaged guides
         working-directory: ${{ runner.temp }}
         run: sevolo --self-check
+      - name: Require a working isolated Linux worker
+        run: sevolo sandbox --json
       - name: Run the isolated startup probe and regression suite
         run: python -m sevolo --verify-self
       - name: Test the self-evolution harness without a model
         run: python -m unittest discover -s eval/self_evolution -v
+      - name: Test benchmark budget accounting offline
+        run: python -m unittest discover -s eval/swe_bench_pro_v2 -v

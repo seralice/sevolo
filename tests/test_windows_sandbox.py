@@ -91,9 +91,39 @@ def setup(ctx):
             with self.assertRaises(PermissionError):
                 _file(self.root, name, None)
 
+    def test_fresh_runtime_and_environment_per_call(self):
+        source = b"""
+def setup(ctx):
+    def inspect(_):
+        import os, sys
+        return [os.getcwd(), sys.executable, sorted(k for k in os.environ if k.endswith('_API_KEY') or k == 'GITHUB_TOKEN')]
+    ctx.tool({'name':'inspect'}, inspect)
+"""
+        pkg = SimpleNamespace(files=(("plugin.py", source),))
+        stages = []
+        with patch.dict(os.environ, OPENAI_API_KEY="example", ANTHROPIC_API_KEY="example", GITHUB_TOKEN="example"):
+            for _ in range(2):
+                cwd, exe, secrets = sandbox.invoke(pkg, (), "tool", "inspect")
+                self.assertEqual(secrets, [])
+                self.assertEqual(Path(cwd), Path(exe).parent)
+                self.assertFalse(Path(cwd).exists())
+                stages.append(cwd)
+        self.assertNotEqual(*stages)
+
+    def test_setup_failures_never_launch(self):
+        from sevolo import windows_worker as win
+
+        for operation, result in [("_create_profile", -1), ("_create_job", None), ("_set_job", 0)]:
+            with self.subTest(operation=operation), patch.object(win, operation, return_value=result), \
+                    patch.object(win, "_launch") as launch, self.assertRaises(ValueError):
+                sandbox.probe()
+            launch.assert_not_called()
+
     def test_job_failure_never_runs_plugin(self):
         with (
             patch("sevolo.windows_worker._assign", return_value=0),
+            patch("sevolo.windows_worker._resume") as resume,
             self.assertRaisesRegex(ValueError, "AssignProcessToJobObject"),
         ):
             sandbox.probe()
+        resume.assert_not_called()

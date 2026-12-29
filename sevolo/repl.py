@@ -134,7 +134,8 @@ class Repl:
         self.worker = None          # 正在跑任务的后台线程
         self.worker_done = None     # 上面那个线程结束时置位。判断忙不忙看它，不看 is_alive（原因见 start_task）
         self.busy_since = None      # 不为 None 时，状态行显示转圈和计时
-        self.pending_ask = None     # 扩展在等用户回答 y/N 时：(Event, 存答案的 dict)
+        self.pending_ask = None
+        self.approving = Condition(lambda: bool(self.pending_ask and "question" in self.pending_ask[1]))
         self.rewind_pending = False
         self.last_ctrl_c = 0.0      # 上一次在空闲时按 Ctrl+C 的时间，用来判断"连按两次退出"
         self.focus = None           # 不为 None 时，输入的文字发给这个后台子 Agent（/agent <名字> 进入）
@@ -165,8 +166,9 @@ class Repl:
         self.preview = Condition(lambda: self.transcript.expanded)
         normal = merge_key_bindings([load_key_bindings(), self.keys()])
         bindings = merge_key_bindings([
-            ConditionalKeyBindings(normal, ~self.preview & ~self.picking),
-            ConditionalKeyBindings(self.history_keys(), ~self.picking),
+            ConditionalKeyBindings(normal, ~self.preview & ~self.picking & ~self.approving),
+            ConditionalKeyBindings(self.approval_keys(), self.approving & ~self.preview),
+            ConditionalKeyBindings(self.history_keys(), ~self.picking & (~self.approving | self.preview)),
             ConditionalKeyBindings(self.picker_keys(), self.picking),
         ])
         self.app = Application(layout=self.build_layout(), key_bindings=bindings,
@@ -179,6 +181,7 @@ class Repl:
 
         # 交互模式下，转圈和确认都改走输入框；rich 的 Live 和 input() 会和输入框抢终端
         ui.thinking = self.thinking
+        self.previous_confirm = ui.confirm
         ui.confirm = self.ask
 
     def follow_input(self, buffer):
@@ -226,8 +229,11 @@ class Repl:
                                                 padding=0), filter=~self.preview & Condition(lambda: self.transcript.top is None))
         footer = ConditionalContainer(Window(FormattedTextControl(self.preview_status), height=1,
                                              wrap_lines=False, style="class:details"), filter=self.preview)
-        chat = HSplit([ConditionalContainer(home, filter=~self.preview),
-                       self.history_window, controls, footer])
+        approval = Window(FormattedTextControl(self.approval_text), wrap_lines=True,
+                          dont_extend_height=True, style="class:box")
+        chat = HSplit([ConditionalContainer(home, filter=~self.preview & ~self.approving),
+                       self.history_window, ConditionalContainer(controls, filter=~self.approving),
+                       ConditionalContainer(approval, filter=self.approving & ~self.preview), footer])
         self.selector = Window(FormattedTextControl(self.choice_text, focusable=True),
                                wrap_lines=False, always_hide_cursor=True)
         return Layout(HSplit([ConditionalContainer(chat, filter=~self.picking),
@@ -623,8 +629,8 @@ class Repl:
         raw = buffer.text
         text = raw.strip()
         if self.pending_ask:
-            self.answer_ask(text)
-            return False
+            self.answer_ask("n")
+            return True
         if not text:
             return False
         self.last_ctrl_c = 0
@@ -830,30 +836,75 @@ class Repl:
             self.busy_since = None
             self.app.invalidate()
 
-    def ask(self, question):
-        """扩展（如危险命令确认）要用户回答 y/N：把问题打印出来，等用户在输入框里回答。
-        一次只问一个（ui.CONFIRM_LOCK）：swarm 的多个 worker 可能同时要确认，两个提示会抢同一行输入。
-        每 0.1 秒回一次 Python，Ctrl+C 塞进来的 KeyboardInterrupt 才能马上生效。"""
+    def approval_text(self):
+        if not self.pending_ask:
+            return []
+        box = self.pending_ask[1]
+        rows = [("class:status.warn", f"  {box['question']}\n")]
+        options = ["拒绝（默认）", "允许本次"]
+        if box["rule"]:
+            options.append(f"本会话不再询问 (Don't ask)：{box['rule']}")
+        for i, label in enumerate(options):
+            selected = box["choice"] == i
+            rows.append(("class:completion-menu.completion.current" if selected else "class:status.key",
+                         (" ❯ " if selected else "   ") + label + "\n"))
+        rows.append(("class:status", "  ↑↓ 选择   Enter 确认   Esc 拒绝"))
+        return rows
+
+    def approval_keys(self):
+        kb = KeyBindings()
+
+        @kb.add("up")
+        @kb.add("down")
+        def move(event):
+            box = self.pending_ask[1]
+            delta = 1 if event.key_sequence[-1].key == Keys.Down else -1
+            box["choice"] = (box["choice"] + delta) % (3 if box["rule"] else 2)
+
+        @kb.add("c-m", eager=True)
+        @kb.add("c-j", eager=True)
+        def accept(event):
+            self.answer_ask(("n", "y", "a")[self.pending_ask[1]["choice"]])
+
+        @kb.add("escape")
+        @kb.add("c-c")
+        @kb.add("c-d")
+        def refuse(event):
+            self.answer_ask("n")
+
+        @kb.add(Keys.Any)
+        @kb.add(Keys.BracketedPaste)
+        def ignore(event):
+            pass
+
+        return kb
+
+    def ask(self, question, *, rule=None):
+        # Keep the editor document, cursor, attachments and history untouched.
         with ui.CONFIRM_LOCK:
-            ui.console.print(Text(f"\n{' ' * ui.INDENT}{question} [y/N]", f"bold {ui.ORANGE}"))
-            done, box = threading.Event(), {}
+            if not self.app.is_running:
+                return False
+            done, box = threading.Event(), dict(question=question, rule=rule, choice=0)
             pending = (done, box)
             self.transcript.top = None
             self.pending_ask = pending
             self.app.invalidate()
             try:
                 while not done.wait(0.1):
-                    pass
+                    if not self.app.is_running:
+                        return False
             finally:
                 if self.pending_ask is pending:
                     self.pending_ask = None
+                    self.app.invalidate()
             return box.get("answer", False)
 
     def answer_ask(self, text):
         done, box = self.pending_ask
         self.pending_ask = None
-        box["answer"] = text.strip().lower() == "y"
+        box["answer"] = "session" if box.get("rule") and text == "a" else text == "y"
         done.set()
+        self.app.invalidate()
 
     def run(self):
         threading.Thread(target=self.watch, daemon=True, name="subagent-watch").start()
@@ -864,5 +915,6 @@ class Repl:
                 self.app.run()
         finally:
             ui.console = original
+            ui.confirm = self.previous_confirm
             self.app.output.clear_title()
             self.app.output.flush()

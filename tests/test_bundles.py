@@ -423,7 +423,9 @@ def setup(ctx):
             reply("", [{"id": "g1", "name": "greet", "args": {"name": "Sevolo"}}]),
             reply("done"),
         ]
-        self.assertEqual(agent.run_task("write package"), "ready")
+        with patch("sevolo.ui.confirm", return_value=True) as confirm:
+            self.assertEqual(agent.run_task("write package"), "ready")
+            confirm.assert_called_once()
         self.assertNotIn("greet", agent.kernel.tools())
         self.enable(LocalPackage.read(self.folder))
         self.assertEqual(agent.run_task("use package"), "done")

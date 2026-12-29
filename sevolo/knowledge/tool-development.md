@@ -28,7 +28,7 @@ Test in a disposable directory with a mocked provider. Show the user the files a
 
 ## Legacy extensions
 
-Use a Python module defining register(agent) and agent.on(event, callback). Prefer a project extension for local policy. Only change global behavior when the user intends it. Check /extensions after reload. Inspect Kernel.emit before editing hooks. Legacy modules auto-execute on task refresh. Prefer reviewed local packages for new functionality.
+Use a Python module defining register(agent) and agent.on(event, callback). Global extensions are trusted. Project files require an absolute forward-slash path and SHA-256 pin in trusted_project_extensions in the user's config.json. Changes require new review. Safe mode skips both. Prefer a reviewed local package. Check /extensions after reload.
 
 - before_agent_start(system) can return a revised prompt.
 - turn_start(step) runs before a model request.

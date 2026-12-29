@@ -70,7 +70,7 @@ def cmd_extensions(agent, arg):
     for level, f in agent.loaded_extensions:
         ui.plain(f"{level:<4}{f.as_posix()}")
     ext_global, ext_project = search_dirs(agent.cwd, "extensions")
-    ui.info(f"全局目录 {ext_global.as_posix()}（任何目录都加载）；项目目录 {ext_project.as_posix()}（只有这里加载）")
+    ui.info(f"全局目录 {ext_global.as_posix()}（任何目录都加载）；项目目录 {ext_project.as_posix()}（须在用户配置中核准路径与摘要）")
 
 
 def cmd_exit(agent, arg):

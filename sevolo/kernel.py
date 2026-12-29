@@ -1,5 +1,6 @@
 """Per-agent plugin registrations. API 2 packages use isolated workers."""
 
+import hashlib
 import json
 import re
 from collections import defaultdict
@@ -10,7 +11,7 @@ from pathlib import Path
 from types import ModuleType
 
 from sevolo import bundle, config, ui
-from sevolo.extensions import output_limit, permission_gate
+from sevolo.extensions import output_limit
 
 NAME = re.compile(r"[a-z][a-z0-9_-]{0,63}")
 
@@ -202,12 +203,13 @@ class Kernel:
     """Keep registration state local to an agent and publish only complete plugins."""
 
     def __init__(self, agent):
-        from sevolo.packages import BUILTINS, REQUIRED
+        from sevolo.packages import BUILTINS, POLICIES, REQUIRED
 
         self.agent = agent
         self.active_ui = None
         self.builtins = BUILTINS
         self.required = REQUIRED
+        self._policies = POLICIES
         self._reserved_tools = set()
         self._reserved_commands = set()
         self.plugins = {}
@@ -218,9 +220,15 @@ class Kernel:
             self._reserved_tools.update(self.plugins[name].tools)
             self._reserved_commands.update(self.plugins[name].commands)
 
+        # Freeze the ordered callbacks independently of subsequent registry changes.
+        self._checks = tuple(self.plugins[n].hooks["tool_call"][0] for n in POLICIES)
+        self._filters = tuple(fn for n in POLICIES for fn in self.plugins[n].hooks.get("tool_visible", ()))
+
     def mount(self, name, setup, requires=(), *, commit=None):
         from sevolo.commands import COMMANDS
 
+        if name in self._policies and (name in self.plugins or setup is not self.builtins[name]):
+            raise ValueError("不可替换安全策略")
         missing = set(requires) - self.plugins.keys()
         if missing:
             raise ValueError("请先启用依赖 " + ", ".join(sorted(missing)))
@@ -464,14 +472,20 @@ class Kernel:
     def load_legacy(self):
         """Stage register(agent) callbacks separately, including partial failures."""
         current = {}
-        loaded = [("内置", Path(m.__file__)) for m in (permission_gate, output_limit)]
+        loaded = [("内置", Path(output_limit.__file__))]
         directories = () if self.agent.config.get("safe_mode") else self._directories("extensions")
         for level, directory in directories:
             for path in sorted(directory.glob("*.py")):
                 handlers = self.agent.handlers
                 self.agent.handlers = defaultdict(list)
                 try:
-                    _execute(path, path.read_bytes()).register(self.agent)
+                    source = path.read_bytes()
+                    if level == "项目":
+                        pins = self.agent.config.get("trusted_project_extensions", {})
+                        if not isinstance(pins, dict) or pins.get(path.absolute().as_posix()) != hashlib.sha256(source).hexdigest():
+                            ui.error(f"跳过未核准的项目扩展 {path.name}")
+                            continue
+                    _execute(path, source).register(self.agent)
                     current[path] = self.agent.handlers
                 except (Exception, SystemExit) as exc:
                     if path in self.legacy:
@@ -488,14 +502,21 @@ class Kernel:
     def emit(self, event, value=None, **kwargs):
         # Built-in checks have priority. Never hand mutable execution arguments to policy hooks.
         if event == "tool_call":
-            reason = permission_gate.check(None, **deepcopy(kwargs))
-            if reason:
-                return reason
+            for name, check in zip(self._policies, self._checks):
+                ctx = self.plugins.get(name)
+                if ctx is None or ctx.hooks.get(event) != [check]:
+                    return "缺少必要安全策略"
+                try:
+                    reason = check(None, **deepcopy(kwargs))
+                except (Exception, SystemExit):
+                    return "权限检查失败"
+                if reason:
+                    return reason
         elif event == "tool_result":
             shortened = output_limit.truncate(value, **kwargs)
             if shortened is not None:
                 value = shortened
-        groups = [(ctx.name, ctx.hooks) for ctx in self.plugins.values()]
+        groups = [(ctx.name, ctx.hooks) for ctx in self.plugins.values() if ctx.name not in self._policies]
         groups.extend((path.name, hooks) for path, hooks in self.legacy.items())
         groups.append(("agent", self.agent.handlers))
         for owner, hooks in groups:
@@ -523,12 +544,8 @@ class Kernel:
         agent = self.agent
         tools = {}
         for ctx in self.plugins.values():
-            if agent.is_worker and ctx.name != "workspace":
-                continue
-            if agent.plan_mode and ctx.name not in self.builtins:
-                continue
             for name, tool in ctx.tools.items():
-                if agent.is_worker and agent.plan_mode and name not in ("read", "bash"):
+                if not all(visible(ctx.name, name) for visible in self._filters):
                     continue
                 try:
                     if tool.enabled is None or tool.enabled():
@@ -537,12 +554,12 @@ class Kernel:
                     if ctx.name in self.builtins:
                         raise
                     ui.error(f"插件 {ctx.name} 无法检查工具 {name}，已隐藏 {type(exc).__name__}")
-        # Legacy unscoped workers may use MCP. Scoped workers can only use workspace tools.
-        if not agent.write_paths and not (agent.is_worker and agent.plan_mode):
-            for spec in agent.mcp.get_tool_specs():
-                name = spec["name"]
-                if name not in tools:
-                    tools[name] = Tool(spec, lambda args, n=name: agent.mcp.call_tool(n, args))
+        for spec in agent.mcp.get_tool_specs():
+            name = spec["name"]
+            if name not in tools and name not in self._reserved_tools and all(
+                visible(None, name) for visible in self._filters
+            ):
+                tools[name] = Tool(spec, lambda args, n=name: agent.mcp.call_tool(n, args))
         return tools
 
     def commands(self):

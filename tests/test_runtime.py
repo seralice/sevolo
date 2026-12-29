@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from sevolo import cli, providers, session
+from sevolo import cli, providers, session, ui
 from sevolo.agent import Agent
 from sevolo.runtime import Runtime
 from sevolo.runtime_store import query
@@ -54,7 +54,7 @@ class RuntimeTests(unittest.TestCase):
             self.reply("", [dict(id="first", name="bash", args=dict(command="private-command"))]),
             self.reply("private-output"),
         ]
-        with patch.object(a, "shell", return_value="exit=1\nprivate-output"):
+        with patch.object(ui, "confirm", return_value=True), patch.object(a, "shell", return_value="exit=1\nprivate-output"):
             self.assertEqual(a.run_task("private-task"), "private-output")
         unsubscribe()
         self.assertEqual(self.stream[0].kind, "task.queued")

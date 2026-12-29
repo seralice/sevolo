@@ -15,7 +15,7 @@ class PluginTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        self.ext = self.root / ".sevolo/extensions"
+        self.ext = self.root / "home/extensions"
         self.ext.mkdir(parents=True)
         for stub in (
             patch.object(config, "HOME_DIR", self.root / "home"),
@@ -266,6 +266,8 @@ class PluginTests(unittest.TestCase):
 
     def test_home_as_workspace_discovers_each_path_once(self):
         with patch.object(config, "HOME_DIR", self.root / ".sevolo"):
+            self.ext = config.HOME_DIR / "extensions"
+            self.ext.mkdir(parents=True)
             ref = self.package("def setup(ctx): pass")
             self.agent.kernel.enable(ref)
             self.agent.events = []

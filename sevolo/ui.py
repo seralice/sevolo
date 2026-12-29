@@ -1,6 +1,7 @@
 """Sevolo 终端界面。Rich 负责滚动区，prompt_toolkit 负责可重绘的输入区。"""
 import io
 import json
+import sys
 import threading
 import time
 
@@ -314,12 +315,18 @@ def clear():
 CONFIRM_LOCK = threading.Lock()
 
 
-def confirm(question):
+def confirm(question, *, rule=None):
+    if not sys.stdin.isatty():
+        return False
     with CONFIRM_LOCK:
+        options = "y 仅本次 / Enter 拒绝"
+        if rule:
+            options += f" / a 本会话不再询问 (Don't ask)：{rule}"
         try:
-            return console.input(Text(f"\n{question} [y/N] ", f"bold {ORANGE}")).strip().lower() == "y"
+            answer = console.input(Text(f"\n{question}\n{options} ", f"bold {ORANGE}")).strip().lower()
+            return "session" if rule and answer == "a" else answer == "y"
         except EOFError:
-            return False  # 输入是管道、已经读完时当作拒绝，不让整个任务报错
+            return False
 
 
 class Elapsed:

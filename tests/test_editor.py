@@ -160,6 +160,29 @@ class InputTests(unittest.IsolatedAsyncioTestCase):
         await self.until(lambda: self.repl.buffer.text)
         self.assertEqual(self.repl.editor.message(self.repl.buffer.text).content, text)
 
+    async def test_approval_preserves_document_and_handles_cr_and_lf(self):
+        await self.send("draft\x1b[D\x1b[D", "draft")
+        await self.until(lambda: self.repl.buffer.cursor_position == 3)
+        document = self.repl.buffer.document
+        for keys, expected in [("\r", False), ("\x1b[B\n", True), ("\x1b[B\x1b[B\r", "session"),
+                               ("\x03", False), ("\x1b", False), ("\x1b[200~y\x1b[201~\r", False)]:
+            prompt = asyncio.create_task(asyncio.to_thread(self.repl.ask, "执行？", rule="git status *"))
+            await self.until(lambda: self.repl.pending_ask)
+            self.assertIn("git status *", "".join(t for _, t in self.repl.approval_text()))
+            self.pipe.send_text(keys)
+            self.assertEqual(await asyncio.wait_for(prompt, 2), expected)
+            self.assertEqual(self.repl.buffer.document, document)
+        self.assertFalse(self.agent.messages)
+
+    async def test_once_only_has_no_session_option(self):
+        await self.send("y", "y")
+        prompt = asyncio.create_task(asyncio.to_thread(self.repl.ask, "执行？"))
+        await self.until(lambda: self.repl.pending_ask)
+        self.assertNotIn("Don't ask", "".join(t for _, t in self.repl.approval_text()))
+        self.pipe.send_text("\r")
+        self.assertFalse(await asyncio.wait_for(prompt, 2))
+        self.assertEqual(self.repl.buffer.text, "y")
+
     async def test_ctrl_c_rejects_then_clears_then_interrupts(self):
         done, box = threading.Event(), {}
         self.repl.pending_ask = (done, box)

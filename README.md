@@ -7,7 +7,7 @@ Sevolo 是一个用 Python 编写的命令行编程助手。它内置 Bash 和 r
 **自演进案例** · [Sevolo 给自己加了 `/memory stats`](#自演进案例)。它用 Bash 修改源码、补了 3 个测试。测试程序重启 CLI 后，验证了新命令和跨会话经验召回。
 
 - **能力自举**：模型需要的新能力，自己写成脚本存进 `tools/`，之后的任务会在系统提示词里看到这些脚本，直接复用。
-- **行为自举**：需要改变自身行为时（比如禁止某类命令），模型自己写一个扩展存进 `extensions/`，挂到生命周期钩子上，下一个任务开始时自动加载。
+- **行为自举**：模型可以编写本地插件，供用户审查、启用。项目中的旧式 Python 扩展需要用户单独核准。
 
 可跨项目复用的脚本默认放在 `~/.sevolo/tools/`，依赖项目路径或私有配置的脚本放在当前目录的 `.sevolo/tools/`。临时操作无需保存。输入 `/extensions` 查看已加载的扩展。
 
@@ -30,7 +30,7 @@ boot.py                 启动器：import 之前先自检，起不来就用上�
       │
 cli.py / repl.py        命令行入口；常驻底部输入框，Agent 在后台线程运行，可随时按 Esc 中断
       │
-agent.py                模型循环、消息配对、任务取消、权限检查
+agent.py                模型循环、消息配对、任务取消、工具调度
       │
       ├── kernel.py     每个 Agent 独立的工具、命令、事件注册与插件生命周期
       ├── scopes.py     worker 文件范围、写入冲突和读取证据
@@ -40,7 +40,7 @@ agent.py                模型循环、消息配对、任务取消、权限检�
       ├── mcp.py        零依赖的 MCP 客户端（JSON-RPC 2.0 over Stdio）
       ├── prompt.py     系统提示词：环境、已有工具、技能清单、开发手册索引、经验与根目录项目说明
       ├── skills.py     读取 ~/.sevolo/skills 和 .sevolo/skills 下的 SKILL.md（只解析 frontmatter）
-      ├── extensions/   内核调用的危险命令确认和输出截断，兼容旧 compact 导入
+      ├── extensions/   只读与命令审批策略、输出截断，兼容旧 compact 导入
       ├── plan.py       计划模式的命令白名单检查
       ├── packages/     官方包 providers、terminal、workspace、memory、compact、swarm
       ├── subagents.py  后台子 Agent 注册表：状态、轨迹、追加指示、强制终止、汇报回收
@@ -58,10 +58,12 @@ Anthropic 协议会手动设置 `cache_control` 断点：静态的系统提示�
 
 ### 插件和包
 
-每个 Agent 持有独立的注册表。工具声明和调用共用同一份可见工具列表，斜杠命令、帮助与补全也共用同一份命令列表。内核先执行 Plan、文件范围和危险命令检查。任一权限钩子拒绝后立即停止，后面的钩子不能清除拒绝结果。
+每个 Agent 持有独立的注册表。工具声明和调用共用同一份可见工具列表，斜杠命令、帮助与补全也共用同一份命令列表。内核先执行只读与文件范围检查，再执行命令审批，最后才调用普通钩子。任一权限钩子拒绝后立即停止，后面的钩子不能清除拒绝结果。
 
 | 内置包 | 提供的能力 |
 |---|---|
+| `readonly` | Plan、子任务写入范围与工具可见性，必加载 |
+| `permission_gate` | 命令审批与会话内授权，必加载 |
 | `providers` | OpenAI Chat、Responses 和 Anthropic Messages 协议，基础包 |
 | `terminal` | 默认交互终端，基础包 |
 | `workspace` | Bash 和文件工具，基础包 |
@@ -69,7 +71,7 @@ Anthropic 协议会手动设置 `cache_control` 断点：静态的系统提示�
 | `compact` | 上下文压缩与可选的请求历史缩短 |
 | `swarm` | 并行调度、角色提示、派发工具和 `/agents` 等命令 |
 
-默认挂载六个包。Swarm 仍要用 `/swarm on` 或 `--swarm` 开启派发。`/swarm off` 保留管理命令，`/disable swarm` 会一起移除该包的工具、提示和命令。`/enable swarm` 恢复包后可重新开启派发。有子任务运行时请先等待结束。基础包始终启用。
+默认挂载八个包。Swarm 仍要用 `/swarm on` 或 `--swarm` 开启派发。`/swarm off` 保留管理命令，`/disable swarm` 会一起移除该包的工具、提示和命令。`/enable swarm` 恢复包后可重新开启派发。有子任务运行时请先等待结束。基础包始终启用。
 
 #### 给 AI 和脚本的管理命令
 
@@ -99,7 +101,7 @@ sevolo update sandbox-demo --json
 
 **安全模式** 通过 `sevolo config set safe_mode true` 或 `SEVOLO_SAFE_MODE=1` 开启。下次启动跳过 API 1、自动加载的传统扩展和 MCP，保留启用记录。内置 Bash、文件工具及已授权的沙箱能力仍可使用。默认保持旧版行为。
 
-**可选 Docker 后端** 使用本地 Linux 容器引擎，需提前准备固定摘要的镜像。默认仍使用 Bubblewrap。显式选择后端后，启动失败会拒绝执行，不自动拉取镜像或切换后端。
+**可选 Docker 后端** 使用本地 Linux 容器引擎，需提前准备固定摘要的镜像。Linux 默认使用 Bubblewrap，Windows 默认使用 AppContainer。显式选择后端后，启动失败会拒绝执行，不自动拉取镜像或切换后端。
 
 ```bash
 docker pull python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
@@ -135,14 +137,14 @@ text-width/
 }
 ```
 
-1. 选择上面的 Docker 后端，或在支持用户命名空间的 Linux 上准备 Bubblewrap（需要 `/usr/bin/bwrap` 支持 `--disable-userns`）和 `libseccomp.so.2`。沙箱无法启动时拒绝加载。其他平台仍可用原有 CLI 和可信插件。
+1. 在 Windows 使用原生 AppContainer，或显式选择上面的 Docker 后端。Linux 默认需要用户命名空间、Bubblewrap（需要 `/usr/bin/bwrap` 支持 `--disable-userns`）和 `libseccomp.so.2`。沙箱无法启动时拒绝加载。其他平台仍可用原有 CLI 和可信插件。
 2. 运行 `sevolo plugin install github:seralice/sevolo/examples/plugins/text-width@refactor/plugin-kernel`。也可以把示例目录复制到项目的 `.sevolo/packages/`，用 `sevolo plugin list` 查看指纹。
 3. 审查清单、源码和依赖来源，使用输出里的实际指纹执行 `sevolo plugin deps text-width@指纹`，再运行 `sevolo plugin enable text-width@指纹`。在交互终端输入 `/width 你好`，结果为 `4 列`。
 4. 离线准备可用 `sevolo plugin deps 包名@指纹 本地wheel目录`。交互命令为 `/deps`。没有 Python 依赖时跳过此步骤。
 
 **依赖与版本。** `requires` 列出须先启用的插件，支持 `["workspace", "helper==1.2.0"]`。插件间只检查启用关系和版本。Python 库在 `dependencies` 中逐个锁定文件名与 SHA256，包括传递依赖。仅支持可从 zip 直接导入的纯 Python wheel，最多 16 个，每个最多 8 MiB，合计最多 32 MiB。依赖管理器检查版本约束和 Python 兼容性，拒绝源码构建、原生扩展、URL 依赖和 extras。缓存位于 `~/.sevolo/wheels/`，各包只看见自己锁定的依赖。启用和重启只校验缓存，不自动联网或修改宿主 Python 环境。
 
-**隔离范围。** 注册和每次调用都在新的沙箱进程执行，包文件只读。进程使用独立命名空间和系统调用白名单，不挂载工作区和用户目录，不传递宿主密钥，禁止联网和创建子进程。每次执行限制为 5 秒（宿主授权和服务等待另计）、3 秒 CPU 时间、256 MiB 地址空间。单条 JSON 消息最多 256 KiB，Provider 输入上限为 8 MiB。工具接收参数字典，斜杠命令接收参数文本，两者都返回文本。支持静态徽章、状态和面板。传入的参数对插件可见，返回内容仍可能影响模型。完整开发示例见 `/guide bundles`。
+**隔离范围。** 注册和每次调用都在新的沙箱进程执行，包文件只读。Linux 使用命名空间和系统调用白名单，Windows 使用下述原生隔离。宿主不传递 API Key 环境变量。每次执行限制为 5 秒（宿主授权和服务等待另计）、3 秒 CPU 时间、256 MiB 内存限制。单条 JSON 消息最多 256 KiB，Provider 输入上限为 8 MiB。工具接收参数字典，斜杠命令接收参数文本，两者都返回文本。支持静态徽章、状态和面板。传入的参数对插件可见，返回内容仍可能影响模型。完整开发示例见 `/guide bundles`。
 
 #### 沙箱 Provider 与交互界面
 
@@ -234,7 +236,7 @@ SEVOLO_API=offline SEVOLO_UI=preview sevolo
 
 可信的 API 1 包可用 `ctx.provider` 注册协议，用 `ctx.ui.frontend` 提供交互界面，或通过 `badge`、`status`、`panel` 给终端添加文字。启用后，用 `/api` 或 `SEVOLO_API` 选择协议，用 `SEVOLO_UI` 选择交互界面。也可在 `~/.sevolo/config.json` 设置 `api` 和 `ui`。新界面只接管交互入口，单次任务和管道输入继续使用原流程。子 Agent 为选中的协议创建独立实例，不继承外部包的界面、命令和工具。开发接口见 `/guide plugins`。
 
-**仅在信任作者和代码时启用 API 1。** 这类插件与 CLI 共用进程及用户权限。指纹仅覆盖清单和入口，不能验证作者、导入的其他模块或外部资源。注册回滚只撤销框架管理的注册和显式清理操作，无法撤销任意文件写入。旧式 `extensions/*.py` 仍会自动执行，请先审查项目。更多接口见 `/guide tool-development`。
+**仅在信任作者和代码时启用 API 1。** 这类插件与 CLI 共用进程及用户权限。指纹仅覆盖清单和入口，不能验证作者、导入的其他模块或外部资源。注册回滚只撤销框架管理的注册和显式清理操作，无法撤销任意文件写入。全局 `~/.sevolo/extensions/*.py` 仍按用户权限自动执行。项目旧扩展默认跳过。如需保留，在用户 `~/.sevolo/config.json` 的 `trusted_project_extensions` 对象中，以入口绝对路径（正斜杠）为键，填入审核过的原始文件的 64 位小写 SHA-256 十六进制摘要。修改后需重新核准。安全模式跳过两者。更多接口见 `/guide tool-development`。
 
 ### 生命周期钩子
 
@@ -247,7 +249,7 @@ SEVOLO_API=offline SEVOLO_UI=preview sevolo
 | `tool_result(output, call)` | 执行工具后 | 新的工具输出 |
 | `agent_end(answer)` | 任务结束 | — |
 
-普通事件按加载顺序链式执行，返回值为 `None` 时保留当前值。`tool_call` 使用独立的参数副本，首个非空拒绝理由生效。兼容旧版 `register(agent)` 的单文件扩展在下一个任务开始时重新加载。以下是一个示例。
+普通事件按加载顺序链式执行，返回值为 `None` 时保留当前值。`tool_call` 使用独立的参数副本，首个非空拒绝理由生效。已核准的旧版 `register(agent)` 单文件扩展在下一个任务开始时重新加载。以下是一个示例。
 
 ```python
 def register(agent):
@@ -257,9 +259,10 @@ def register(agent):
     agent.on("tool_call", block_curl)
 ```
 
-内置保护和压缩策略包括以下三项。
+内置保护和压缩策略如下。
 
-- `permission_gate`：危险命令（`rm -rf`、`sudo`、`git push` 等）先请用户确认，拒绝则拦截
+- `readonly`：优先检查只读模式和写入范围，Plan 隐藏 MCP、外部工具和写工具。
+- `permission_gate`：交互式 Build 命令需审批，见下方“命令审批”。
 - `output_limit`：工具输出超过 4000 字符时截断
 - `compact`：上下文超过阈值时，总结较早的消息（保留最近几条原文，切点不落在工具结果上），原文存档到 `.sevolo/archives/`，摘要里写明存档路径
 
@@ -295,7 +298,11 @@ Ctrl+C 通过向工作线程注入 `KeyboardInterrupt` 实现，但线程阻塞�
 
 在 PowerShell 7 中输入 `sevolo` 即可启动。AI 使用的 `bash` 工具优先选择 Git for Windows 自带的 Git Bash，未找到时使用 `pwsh.exe`。不调用 System32 下的 WSL 启动器。用 `sevolo doctor` 核对实际路径。已设置的 `SEVOLO_BASH` 优先级最高，指定路径不可用时请在 pwsh 里用 `Remove-Item Env:SEVOLO_BASH` 恢复自动选择。
 
-工具名称保持 `bash`，系统提示、工具说明、内置手册和自检会采用实际执行器的语法。选定执行器后，命令出错不会切到另一种 Shell 重试。pwsh 使用无配置文件、非交互模式。计划模式和限定写入范围的子任务只允许一小组单条只读命令。已有 Bash 脚本仍依赖 Bash。Windows 上的 API 2 沙箱另需本地 Linux 容器引擎，按上方说明提前拉取镜像，用 `$env:SEVOLO_SANDBOX = 'docker'` 选择。项目文件授权能力以 `sevolo sandbox --json` 的 `project_files` 为准。
+工具名称保持 `bash`，系统提示、工具说明、内置手册和自检会采用实际执行器的语法。选定执行器后，命令出错不会切到另一种 Shell 重试。pwsh 使用无配置文件、非交互模式。计划模式和限定写入范围的子任务只允许一小组单条只读命令。已有 Bash 脚本仍依赖 Bash。
+
+Windows 上 API 2 默认使用 `appcontainer`，无需 Docker。每次调用新建 Python 目录与 AppContainer 配置文件，仅给该容器授予运行目录读取和执行权限。宿主用白名单构造环境，挂起启动进程，加入限制为一个进程的 Job Object 后才恢复。初始化失败即拒绝。用 `sevolo sandbox --json` 检查；设置 `$env:SEVOLO_SANDBOX = 'docker'` 可显式选择容器，删除该变量可恢复默认。
+
+项目文件通过宿主逐项授权，Windows 文件代理拒绝重解析点、硬链接和设备名。系统 ACL 已向应用开放的文件可能仍可见。不要将机密放在公共可读位置、工具参数或不受信任的 Provider 上下文中。
 
 ### 任务状态与运行记录
 
@@ -393,10 +400,19 @@ MCP Server 写在 `~/.sevolo/config.json` 里（仓库自带一个示范 Server�
 
 首条消息发送后欢迎页会收起。输入 `/` 查看命令，也可以用中文筛选，例如 `/工具`。用方向键选择，按 Enter 补全，再按 Enter 执行。空闲时按 Shift+Tab 在 Build 和 Plan 间切换，保留当前草稿。子任务运行中或等待确认时不能用快捷键切换。
 
+### 命令审批
+
+交互式 Build 中，模型调用 `bash` 时默认选中拒绝。↑↓ 选择后按 Enter，Esc 或 Ctrl+C 拒绝。审批期间保留输入草稿和光标。可仅允许本次，也可在符合条件时选择 Don't ask。界面显示本次规则：
+
+- `git status *` 包括 `git status`、`git status --short src` 等普通状态查询。
+- `git push *` 可跨远端名和分支复用，例如 `git push origin feature/doc`。仅在接受这个范围时选择。
+
+星号仅代表受限的字面参数。强推、删除、未知选项、重定向、复合命令、变量、引用、命令替换、sudo 等只能逐次审批。规则仅保存在当前 Agent 的当前会话，切换、恢复或新建会话后失效，不写入插件授权记录。管道输入不会当作同意；没有终端时只放行满足只读规则的命令。Plan 与限定路径的子任务先执行只读检查，已有授权也不能放行被禁止的操作。文件工具和 MCP 有各自的权限边界，命令审批不覆盖它们。
+
 ### 计划模式
 
 `/plan on`、`/plan off`，只输入 `/plan` 则切换。开启后系统提示词要求模型只调研、最后输出编号计划，
-`bash` 只放行只读命令（`ls`、`cat`、`grep`、`rg`、`find`、`git status / diff / log / show` 等），管道、`;`、`&&` 连接的每一段都要在白名单里；
+`bash` 只放行只读命令（`ls`、`cat`、`grep`、`rg`、`find`、`git status / diff / log / show` 等），限单行字面命令，禁用路径形式的程序名和变量、通配展开，Bash 管道、`;`、`&&` 连接的每一段都要在白名单里；
 引号外的 `< > ( )`（重定向、进程替换、子 shell）、命令替换、`find -exec`、`rg --pre`、`git --ext-diff` 这类会写文件或执行外部程序的写法一律拦截。
 被拦的命令不执行，原因作为工具结果交给模型。
 

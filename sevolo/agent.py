@@ -17,7 +17,7 @@ from collections import defaultdict
 from contextlib import nullcontext
 from pathlib import Path
 
-from sevolo import file_tools, plan, runtime, scopes, ui
+from sevolo import file_tools, plan, runtime, ui
 from sevolo.subagents import Manager
 from sevolo.bash import run_bash
 from sevolo.extensions.output_limit import truncate
@@ -332,19 +332,6 @@ class Agent:
     def dispatch(self, call):
         """执行一个工具调用，返回要交给模型的工具结果文字。"""
         name, args = call["name"], call["args"]
-        command = args.get("command", "")
-        block = scopes.guard(self, name, args)
-        if block:
-            return f"已被拦截:{block}"
-        if self.is_worker and self.plan_mode and name not in ("read", "bash"):
-            return "已被拦截:只读子 Agent 仅允许 read 和只读 bash"
-        if self.plan_mode and name in file_tools.NAMES and name != "read":
-            return "已被拦截:计划模式禁止修改文件"
-        if self.plan_mode and name == "bash":
-            # 计划模式的拦截放在钩子之前：这里已经判定过，就不必再让 permission_gate 之类的扩展去问用户
-            blocked = plan.violation(command)
-            if blocked:
-                return f"已被拦截:{blocked}"
         reason = self.emit("tool_call", None, call=call)
         if reason:
             return f"已被拦截:{reason}"

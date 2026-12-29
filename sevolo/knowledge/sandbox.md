@@ -2,6 +2,8 @@
 
 Read bundles for packaging and isolation. See examples/plugins/sandbox-demo for a keyless provider and event-driven frontend. Test with a disposable home and project. Do not grant yourself access or call live models as a test.
 
+On Windows, run sevolo sandbox --json to verify AppContainer startup and the selected backend. Each call uses a new runtime directory. The host assigns the suspended worker to a one-process job before resuming it. Broker permissions are separate from shell approvals.
+
 ## Providers
 
 Register ctx.provider("echo", complete). Each complete(request) call receives a fresh JSON object containing model, system, messages, tools and allow_tools. Only select a provider you trust with the whole conversation, including prior tool results. The host does not supply SDK settings, environment credentials or an Agent object.

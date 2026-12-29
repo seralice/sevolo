@@ -7,7 +7,9 @@ Use the active interpreter and checkout. Replace sevolo with the quoted interpre
 - sevolo --help --json returns the supported management commands and argument forms. Append --json to management commands for a single JSON object on stdout. Check schema 1, command, ok and result. Failures include error.code and error.message. Usage exits 2. Other errors exit 1. Never retry side effects blindly.
 - sevolo config show --json reports effective settings and environment overrides. Use sevolo config set model NAME or sevolo config unset model. Supported fields are api, model, ui, effort and safe_mode. Secret keys and endpoints are excluded. Never paste credentials into commands. Leave secret configuration to the operator.
 - sevolo config set safe_mode true disables automatic legacy extensions, API 1 plugins and configured MCP servers for subsequent sessions. SEVOLO_SAFE_MODE=1 also enables this policy. Built-in tools including Bash remain available. This setting cannot isolate the whole agent.
-- sevolo sandbox --json probes a disposable empty API 2 worker. Linux Bubblewrap is the default. The optional SEVOLO_SANDBOX=docker uses a preloaded image pinned by digest on a local Linux container engine. Review the image in docker_worker.py and the README before pulling. No engine fallback or automatic image pull. Host file requests require directory descriptors and no-follow support.
+- sevolo sandbox --json probes a disposable empty API 2 worker. Defaults are Bubblewrap on Linux and AppContainer on Windows. The optional SEVOLO_SANDBOX=docker uses a preloaded image pinned by digest on a local Linux container engine. Review the image in docker_worker.py and the README before pulling. No engine fallback or automatic image pull. Windows pins directory handles and rejects reparse points. POSIX requires directory descriptors and no-follow support.
+
+Build shell prompts default to denial. Only restricted literal git status * and git push * rules can be remembered. A new or resumed session starts without grants. Never offer a persistent plugin grant as a substitute. Without a terminal only the read-only subset can run.
 
 ## Install and use
 

@@ -1,9 +1,13 @@
 """Composition root for the bundled plugins."""
 
+from sevolo.extensions import permission_gate, readonly
 from . import compact, memory, providers, swarm, terminal, workspace
 
-REQUIRED = {"workspace", "memory", "providers", "terminal"}
+POLICIES = ("readonly", "permission_gate")
+REQUIRED = frozenset((*POLICIES, "workspace", "memory", "providers", "terminal"))
 BUILTINS = {
+    "readonly": readonly.setup,
+    "permission_gate": permission_gate.setup,
     "providers": providers.setup,
     "terminal": terminal.setup,
     "workspace": workspace.setup,

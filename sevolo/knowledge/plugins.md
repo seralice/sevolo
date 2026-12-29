@@ -2,6 +2,10 @@
 
 This guide covers trusted API 1 code. Read bundles and sandbox for isolated API 2 providers and frontends. A package exposes setup(ctx) in plugin.py. Declare api 1, a unique name, an optional version string and requires in sevolo.json. The package registers during enable, including when no model or UI is running. Defer network activity and client construction until needed. See examples/plugins/offline-demo in the source checkout.
 
+## Mandatory policies
+
+The kernel runs readonly then permission_gate before ordinary tool_call hooks, including for children. Neither can be disabled, replaced or overridden by a manifest. Hooks get separate argument copies and may only add restrictions. Keep command grants in the host. API 1 executes trusted Python and can access process state directly. Use API 2 for isolation.
+
 ## Providers
 
 Register ctx.provider("offline", factory). The factory receives a copy of the settings dict and returns an instance with complete(system, messages, tools, allow_tools=True). Respect allow_tools. Return the shared assistant message format, including tool call IDs and normalized usage. A minimal implementation can return providers.assistant("ready", [], providers.make_usage()) from sevolo.providers. Keep the stored history protocol-independent. Optional stream(system, messages, tools, allow_tools, sink) must return the same format. See packages/providers for streaming and usage accounting.
