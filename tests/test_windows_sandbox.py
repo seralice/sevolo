@@ -94,6 +94,6 @@ def setup(ctx):
     def test_job_failure_never_runs_plugin(self):
         with (
             patch("sevolo.windows_worker._assign", return_value=0),
-            self.assertRaises((ValueError, OSError)),
+            self.assertRaisesRegex(ValueError, "AssignProcessToJobObject"),
         ):
             sandbox.probe()

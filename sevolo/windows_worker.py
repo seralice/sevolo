@@ -31,9 +31,9 @@ def _api(lib, name, result, *args):
     return fn
 
 
-def _check(value):
+def _check(value, operation="Windows API"):
     if not value:
-        raise c.WinError(c.get_last_error())
+        raise ValueError(f"{operation} 失败 (Win32 {c.get_last_error()})")
     return value
 
 
@@ -204,7 +204,20 @@ def _launch(stack, exe, sid, job):
         args = c.create_unicode_buffer(
             subprocess.list2cmdline([str(exe), "-ISB", "-X", "utf8", str(exe.parent / "worker.py")])
         )
-        env = c.create_unicode_buffer("SystemRoot=" + os.environ["SystemRoot"] + "\0")
+        # Windows derives AppContainer storage from LOCALAPPDATA when creating the token.
+        # Whitelist OS paths only. Never inherit the host's PATH, Python settings or credentials.
+        system = os.environ["SystemRoot"]
+        paths = {
+            "APPDATA": os.environ["APPDATA"],
+            "LOCALAPPDATA": os.environ["LOCALAPPDATA"],
+            "PATH": str(Path(system, "System32")),
+            "SystemRoot": system,
+            "TEMP": str(exe.parent),
+            "TMP": str(exe.parent),
+            "USERPROFILE": os.environ["USERPROFILE"],
+            "WINDIR": system,
+        }
+        env = c.create_unicode_buffer("".join(f"{key}={value}\0" for key, value in paths.items()))
         # CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT
         flags = 4 | 0x80000 | 0x400 | subprocess.CREATE_NO_WINDOW
         for handle in handles:
@@ -212,13 +225,14 @@ def _launch(stack, exe, sid, job):
         _check(
             _create(
                 str(exe), args, None, None, True, flags, env, str(exe.parent), c.byref(startup), c.byref(proc)
-            )
+            ),
+            "CreateProcessW",
         )
         stack.callback(_close, proc.process)
         temporary.callback(_close, proc.thread)
         try:
-            _check(_assign(job, proc.process))
-            _check(_resume(proc.thread) == 1)
+            _check(_assign(job, proc.process), "AssignProcessToJobObject")
+            _check(_resume(proc.thread) == 1, "ResumeThread")
         except BaseException:
             _kill(proc.process, 1)
             _wait(proc.process, 3000)

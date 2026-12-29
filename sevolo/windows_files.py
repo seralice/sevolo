@@ -7,7 +7,7 @@ from contextlib import ExitStack, contextmanager
 from ctypes.wintypes import BOOL, DWORD, HANDLE, LPCWSTR
 from pathlib import Path
 
-from sevolo.windows_worker import PTR, _api, _check, _close, kernel
+from sevolo.windows_worker import PTR, _api, _close, kernel
 
 
 class _Info(c.Structure):
@@ -63,7 +63,8 @@ def project_file(cwd, target, create):
             owner = stack.enter_context(ExitStack())
             owner.callback(_close, handle)
             info = _Info()
-            _check(_info(handle, c.byref(info)))
+            if not _info(handle, c.byref(info)):
+                raise c.WinError(c.get_last_error())
             if _type(handle) != 1 or info.attrs & 0x400 or bool(info.attrs & 0x10) == leaf:
                 raise PermissionError("禁止重解析点及非常规文件")
             if leaf:
